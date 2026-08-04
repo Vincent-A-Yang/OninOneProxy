@@ -1,4 +1,7 @@
-import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
+import {
+  getProviderConnections, validateApiKey,
+  updateProviderConnection, getSettings, getProxyPools,
+} from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
@@ -32,7 +35,11 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     // Resolve alias to provider ID (e.g., "kc" -> "kilocode")
     const providerId = resolveProviderId(provider);
 
-    // Inject a virtual connection for no-auth free providers (with optional proxy pool from settings)
+    // Inject a virtual connection for no-auth free providers (with optional proxy pool from settings).
+    // OmniRoute-style multi-instance: query virtual connections from DB so each
+    // instance gets a distinct connectionId. Without this, all noAuth instances
+    // collapse into a single source (makeSourceId produces identical ids when
+    // apiKey is empty) and only the first instance ever receives traffic.
     if (FREE_PROVIDERS[providerId]?.noAuth) {
       const settings = await getSettings();
       const override = (settings.providerStrategies || {})[providerId] || {};
@@ -44,12 +51,46 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         pickedId = pickProxyPoolId(poolIds, strategy, providerId);
       }
       const resolvedProxy = await resolveConnectionProxyConfig({ proxyPoolId: pickedId || "" });
+
+      const connections = await getProviderConnections({ provider: providerId, isActive: true });
+      const availableConnections = connections.filter(c => !excludeSet.has(c.id));
+
+      if (availableConnections.length === 0) {
+        // Legacy fallback: no virtual instances configured — return the
+        // original single "noauth" connection for backward compatibility.
+        log.debug("AUTH", `${provider} | noAuth no virtual instances, falling back to legacy noauth`);
+        return {
+          id: "noauth",
+          connectionName: "Public",
+          isActive: true,
+          accessToken: "public",
+          providerSpecificData: {
+            connectionProxyEnabled: resolvedProxy.connectionProxyEnabled,
+            connectionProxyUrl: resolvedProxy.connectionProxyUrl,
+            connectionNoProxy: resolvedProxy.connectionNoProxy,
+            connectionProxyPoolId: resolvedProxy.proxyPoolId || null,
+            vercelRelayUrl: resolvedProxy.vercelRelayUrl || "",
+          },
+        };
+      }
+
+      // Fill-first selection (connections are already sorted by priority).
+      // Preferred connection takes precedence if provided and available.
+      const connection = (preferredConnectionId && availableConnections.find(c => c.id === preferredConnectionId))
+        || availableConnections[0];
+
+      log.debug("AUTH", `${provider} | noAuth selected ${connection.id?.slice(0, 8)} (${connection.name || "unnamed"}) from ${availableConnections.length}/${connections.length}`);
+
       return {
-        id: "noauth",
-        connectionName: "Public",
+        id: connection.id,
+        connectionId: connection.id,
+        connectionName: connection.displayName || connection.name || connection.id,
         isActive: true,
+        authType: "noauth",
+        apiKey: "",
         accessToken: "public",
         providerSpecificData: {
+          ...(connection.providerSpecificData || {}),
           connectionProxyEnabled: resolvedProxy.connectionProxyEnabled,
           connectionProxyUrl: resolvedProxy.connectionProxyUrl,
           connectionNoProxy: resolvedProxy.connectionNoProxy,
@@ -211,7 +252,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   if (!connectionId || connectionId === "noauth") return { shouldFallback: false, cooldownMs: 0 };
   const connections = await getProviderConnections({ provider });
   const conn = connections.find(c => c.id === connectionId);
-  const backoffLevel = conn?.backoffLevel || 0;
+  const backoffLevel = conn?.[`modelBackoff_${model}`] || 0;
 
   // Provider-specific precise cooldown (e.g. codex usage_limit_reached resets_at) overrides backoff
   let shouldFallback, cooldownMs, newBackoffLevel;
@@ -233,7 +274,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     lastError: reason,
     errorCode: status,
     lastErrorAt: new Date().toISOString(),
-    backoffLevel: newBackoffLevel ?? backoffLevel
+    [`modelBackoff_${model}`]: newBackoffLevel ?? backoffLevel
   });
 
   const lockKey = Object.keys(lockUpdate)[0];
@@ -261,16 +302,21 @@ export async function clearAccountError(connectionId, currentConnection, model =
   const conn = currentConnection._connection || currentConnection;
   const now = Date.now();
   const allLockKeys = Object.keys(conn).filter(k => k.startsWith("modelLock_"));
+  const allBackoffKeys = Object.keys(conn).filter(k => k.startsWith("modelBackoff_"));
 
-  if (!conn.testStatus && !conn.lastError && allLockKeys.length === 0) return;
+  if (!conn.testStatus && !conn.lastError && allLockKeys.length === 0 && allBackoffKeys.length === 0) return;
 
-  // Keys to clear: current model's lock + all expired locks
+  // Keys to clear: current model's lock + all expired locks + per-model backoff (current/expired)
   const keysToClear = allLockKeys.filter(k => {
     if (model && k === `modelLock_${model}`) return true; // succeeded model
     if (model && k === "modelLock___all") return true;    // account-level lock
     const expiry = conn[k];
     return expiry && new Date(expiry).getTime() <= now;   // expired
-  });
+  }).concat(allBackoffKeys.filter(k => {
+    if (model && k === `modelBackoff_${model}`) return true; // succeeded model
+    const val = conn[k];
+    return val === 0; // expired (reset to 0)
+  }));
 
   if (keysToClear.length === 0 && conn.testStatus !== "unavailable" && !conn.lastError) return;
 
@@ -282,6 +328,7 @@ export async function clearAccountError(connectionId, currentConnection, model =
   });
 
   const clearObj = Object.fromEntries(keysToClear.map(k => [k, null]));
+  Object.assign(clearObj, Object.fromEntries(allBackoffKeys.map(k => [k, null])));
 
   // Only reset error state if no active locks remain
   if (remainingActiveLocks.length === 0) {

@@ -19,26 +19,51 @@ import {
   OPENAI_COMPATIBLE_PREFIX,
   ANTHROPIC_COMPATIBLE_PREFIX,
 } from "@/shared/constants/providers";
+import { isCustomProvider } from "@/lib/providerNormalization";
 import Link from "next/link";
 import { getErrorCode, getRelativeTime } from "@/shared/utils";
 import { useNotificationStore } from "@/store/notificationStore";
 import { useHeaderSearchStore } from "@/store/headerSearchStore";
+import { translate } from "@/i18n/runtime";
 import ModelAvailabilityBadge from "./components/ModelAvailabilityBadge";
 import AddCompatibleModal from "./components/AddCompatibleModal";
+
+/**
+ * Returns a friendly display name for a provider. For openai-compatible-*
+ * provider IDs, generates a human-readable name based on the apiType suffix
+ * instead of showing the raw ID.
+ * @param {{id?: string, name?: string, provider?: string}} provider
+ * @returns {string|undefined}
+ */
+function getDisplayName(provider) {
+  const id = provider?.id || provider?.provider || "";
+  const name = provider?.name;
+  if (name) return name;
+  if (typeof id === "string" && id.startsWith("openai-compatible-")) {
+    const rest = id.slice("openai-compatible-".length);
+    if (rest.startsWith("chat-")) return translate("OpenAI Compatible (Chat)");
+    if (rest.startsWith("responses-")) return translate("OpenAI Compatible (Responses)");
+    return translate("OpenAI Compatible");
+  }
+  if (typeof id === "string" && id.startsWith("anthropic-compatible-")) {
+    return translate("Anthropic Compatible");
+  }
+  return name;
+}
 
 function getStatusDisplay(connected, error, errorCode) {
   const parts = [];
   if (connected > 0) {
     parts.push(
       <Badge key="connected" variant="success" size="sm" dot>
-        {connected} Connected
+        {connected} {translate("Connected")}
       </Badge>,
     );
   }
   if (error > 0) {
     const errText = errorCode
-      ? `${error} Error (${errorCode})`
-      : `${error} Error`;
+      ? `${error} ${translate("Error")} (${errorCode})`
+      : `${error} ${translate("Error")}`;
     parts.push(
       <Badge key="error" variant="error" size="sm" dot>
         {errText}
@@ -46,7 +71,7 @@ function getStatusDisplay(connected, error, errorCode) {
     );
   }
   if (parts.length === 0) {
-    return <span className="text-text-muted">No connections</span>;
+    return <span className="text-text-muted">{translate("No connections")}</span>;
   }
   return parts;
 }
@@ -256,6 +281,34 @@ export default function ProvidersPage() {
     }
   };
 
+  // One-click add for noAuth free providers (OmniRoute-style virtual instances).
+  // Creates a connection with no API key — the server assigns authType "noauth"
+  // and auto-generates an instance name like "OpenCode #1".
+  const handleAddNoAuthInstance = async (providerId) => {
+    try {
+      const res = await fetch("/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: providerId, isActive: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        notify.error(data.error || "Failed to add instance");
+        return;
+      }
+      // Refresh connections list so the new instance shows up immediately
+      const fresh = await fetch("/api/providers", { cache: "no-store" });
+      if (fresh.ok) {
+        const freshData = await fresh.json();
+        setConnections(freshData.connections || []);
+      }
+      notify.success("Instance added");
+    } catch (error) {
+      console.log("Error adding noAuth instance:", error);
+      notify.error("Failed to add instance");
+    }
+  };
+
   const compatibleProviders = providerNodes
     .filter((node) => node.type === "openai-compatible")
     .map((node) => ({
@@ -282,6 +335,8 @@ export default function ProvidersPage() {
   // kiro has no authModes in registry but accepts both (headless uses "api_key").
   const dualAuthTypes = (info, key) => {
     if (key === "kiro") return ["oauth", "apikey", "api_key"];
+    // noAuth providers (opencode, mimo-free) persist authType "noauth"
+    if (info?.noAuth) return ["noauth"];
     const modes = info?.authModes;
     if (!Array.isArray(modes) || !modes.includes("apikey")) return "oauth";
     return ["oauth", "apikey", "api_key"];
@@ -504,6 +559,7 @@ export default function ProvidersPage() {
                 onToggle={(active) =>
                   handleToggleProvider(key, freeAuthTypes, active)
                 }
+                onAddNoAuth={info.noAuth ? () => handleAddNoAuthInstance(key) : undefined}
               />
             );
           })}
@@ -645,8 +701,8 @@ export default function ProvidersPage() {
   );
 }
 
-function ProviderCard({ providerId, provider, stats, authType, onToggle }) {
-  const { connected, error, errorCode, errorTime, allDisabled } = stats;
+function ProviderCard({ providerId, provider, stats, authType, onToggle, onAddNoAuth }) {
+  const { connected, error, errorCode, errorTime, allDisabled, total } = stats;
   const isNoAuth = !!provider.noAuth;
 
   const dotColors = {
@@ -688,7 +744,7 @@ function ProviderCard({ providerId, provider, stats, authType, onToggle }) {
               />
             </div>
             <div className="min-w-0">
-              <h3 className="truncate font-semibold">{provider.name}</h3>
+              <h3 className="truncate font-semibold">{getDisplayName(provider)}</h3>
               <div className="flex min-w-0 items-center gap-1.5 text-xs flex-wrap">
                 {allDisabled ? (
                   <Badge variant="default" size="sm">
@@ -696,11 +752,19 @@ function ProviderCard({ providerId, provider, stats, authType, onToggle }) {
                       <span className="material-symbols-outlined text-[12px]">
                         pause_circle
                       </span>
-                      Disabled
+                      {translate("Disabled")}
                     </span>
                   </Badge>
                 ) : isNoAuth ? (
-                  <Badge variant="success" size="sm" dot>Ready</Badge>
+                  <>
+                    {total > 0 ? (
+                      <Badge variant="success" size="sm" dot>
+                        {total} {total > 1 ? translate("Instances") : translate("Instance")}
+                      </Badge>
+                    ) : (
+                      <Badge variant="success" size="sm" dot>{translate("Ready")}</Badge>
+                    )}
+                  </>
                 ) : (
                   <>
                     {getStatusDisplay(connected, error, errorCode)}
@@ -713,6 +777,24 @@ function ProviderCard({ providerId, provider, stats, authType, onToggle }) {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {isNoAuth && onAddNoAuth && (
+              <div
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onAddNoAuth();
+                }}
+              >
+                <Button
+                  size="sm"
+                  icon="add"
+                  variant="secondary"
+                  title="Add a new virtual instance (no API key required)"
+                >
+                  Add
+                </Button>
+              </div>
+            )}
             {stats.total > 0 && (
               <div
                 className="opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
@@ -744,15 +826,19 @@ ProviderCard.propTypes = {
     name: PropTypes.string.isRequired,
     color: PropTypes.string,
     textIcon: PropTypes.string,
+    noAuth: PropTypes.bool,
   }).isRequired,
   stats: PropTypes.shape({
     connected: PropTypes.number,
     error: PropTypes.number,
     errorCode: PropTypes.string,
     errorTime: PropTypes.string,
+    total: PropTypes.number,
+    allDisabled: PropTypes.bool,
   }).isRequired,
   authType: PropTypes.string,
   onToggle: PropTypes.func,
+  onAddNoAuth: PropTypes.func,
 };
 
 function ApiKeyProviderCard({
@@ -767,6 +853,14 @@ function ApiKeyProviderCard({
   const isAnthropicCompatible = providerId.startsWith(
     ANTHROPIC_COMPATIBLE_PREFIX,
   );
+  // True for any user-defined provider (custom-*, openai-compatible-*,
+  // anthropic-compatible-*, custom-embedding-*). Used to surface a "Custom"
+  // badge in the UI — see OninOneProxy 阶段 4.2.
+  const isCustom = isCustomProvider(providerId);
+  // Compatible providers already show a Responses/Chat/Messages badge below,
+  // so we only render the standalone "Custom" badge for other custom ids
+  // (e.g. "custom-foo") to avoid duplicate labels.
+  const showCustomBadge = isCustom && !isCompatible && !isAnthropicCompatible;
 
   const dotColors = {
     free: "bg-green-500",
@@ -840,6 +934,11 @@ function ApiKeyProviderCard({
                     {isAnthropicCompatible && (
                       <Badge variant="default" size="sm">
                         Messages
+                      </Badge>
+                    )}
+                    {showCustomBadge && (
+                      <Badge variant="default" size="sm">
+                        Custom
                       </Badge>
                     )}
                     {errorTime && (

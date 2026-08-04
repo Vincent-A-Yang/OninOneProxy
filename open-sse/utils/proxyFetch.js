@@ -1,9 +1,47 @@
 import { Readable } from "stream";
-import { MEMORY_CONFIG } from "../config/runtimeConfig.js";
+import { MEMORY_CONFIG, FETCH_CONNECT_TIMEOUT_MS } from "../config/runtimeConfig.js";
 import { dbg } from "./debugLog.js";
+import { createLruMap } from "./lruMap.js";
 
 const originalFetch = globalThis.fetch;
-const proxyDispatchers = new Map();
+// Stage 11.1.2: bounded LRU for proxy dispatchers. Already had a manual
+// evict-oldest pattern; now consolidated through the shared LRU helper so
+// the capacity ceiling + eviction callback are uniform across all Maps.
+const proxyDispatchers = createLruMap({
+  maxEntries: MEMORY_CONFIG.proxyDispatchersMaxSize,
+});
+
+// === Proxy Health Tracker (P3 6.1) ===
+// Tracks failed proxies and temporarily blocks them from being used.
+// When a proxy fails with a network error, it's marked as failed for a
+// cooldown period. Subsequent requests skip failed proxies, achieving
+// automatic proxy rotation without restructuring the fetch layer.
+const failedProxies = new Map(); // proxyUrl → { failedAt, error }
+const PROXY_COOLDOWN_MS = 60_000; // 1 minute cooldown for failed proxies
+
+function markProxyFailed(proxyUrl, error) {
+  if (!proxyUrl) return;
+  failedProxies.set(proxyUrl, { failedAt: Date.now(), error: error?.message || String(error) });
+  // Lazy cleanup: remove entries older than 5 minutes
+  if (failedProxies.size > 50) {
+    const cutoff = Date.now() - 5 * 60_000;
+    for (const [url, info] of failedProxies) {
+      if (info.failedAt < cutoff) failedProxies.delete(url);
+    }
+  }
+}
+
+function isProxyFailed(proxyUrl) {
+  if (!proxyUrl) return false;
+  const info = failedProxies.get(proxyUrl);
+  if (!info) return false;
+  if (Date.now() - info.failedAt > PROXY_COOLDOWN_MS) {
+    failedProxies.delete(proxyUrl); // cooldown expired, give it another chance
+    return false;
+  }
+  return true;
+}
+// === End Proxy Health Tracker ===
 
 // ─── TLS fingerprinting via got-scraping (browser-like JA3) ───────────────
 // Disabled: not in use. Kept commented for future re-enable.
@@ -97,8 +135,15 @@ async function tryGotScrapingFetch(url, options) {
 }
 */
 
-// DNS cache — use Map to avoid prototype pollution via malformed hostnames
-const DNS_CACHE = new Map();
+// Stage 11.1.2: bounded LRU DNS cache. Previously a plain Map with TTL but
+// no capacity ceiling — a pathological resolver loop could grow it unbounded.
+// The LRU caps at dnsCacheMaxSize (default 1000, realistic usage ≤ ~50) and
+// preserves the existing custom `expiry` field (kept rather than switching to
+// the LRU's built-in TTL so the read path stays `cached.expiry`-based and
+// backward-compatible with any external peekers).
+const DNS_CACHE = createLruMap({
+  maxEntries: MEMORY_CONFIG.dnsCacheMaxSize,
+});
 const MITM_BYPASS_HOSTS = [
   "cloudcode-pa.googleapis.com",
   "daily-cloudcode-pa.googleapis.com",
@@ -107,6 +152,45 @@ const MITM_BYPASS_HOSTS = [
   "codewhisperer.us-east-1.amazonaws.com",
   "api2.cursor.sh",
 ];
+
+// Domestic (China mainland) provider hosts that should bypass Clash proxy.
+// These upstreams are directly reachable from the container without a proxy;
+// routing them through Clash caused HTTP 400 / 30s timeouts (see
+// docs/network-performance-audit.md §5.1).
+//
+// Kept in sync with `DOMESTIC_DIRECT_HOSTS` in src/lib/network/connectionProxy.js`.
+// Inlined here (rather than imported) so proxyFetch.js stays self-contained for
+// the vitest ESM resolver — connectionProxy.js itself imports `@/models` which
+// is a Next.js path alias not resolvable in the unit-test environment.
+const DOMESTIC_DIRECT_HOSTS = [
+  "deepseek.com",          // DeepSeek (api.deepseek.com)
+  "moonshot.cn",           // Kimi (api.moonshot.cn)
+  "aliyuncs.com",          // Qwen / DashScope (dashscope.aliyuncs.com)
+  "bigmodel.cn",           // GLM / Zhipu (open.bigmodel.cn)
+  "baichuan-ai.com",       // Baichuan (api.baichuan-ai.com)
+  "xf-yun.com",            // iFlytek Spark (spark-api.xf-yun.com)
+  "volcengine.com",        // Volcano / Doubao (ark.cn-beijing.volces.com)
+  "minimaxi.com",          // MiniMax (api.minimaxi.com)
+  "stepfun.com",           // Stepfun (api.stepfun.com)
+  "01.ai",                 // Yi / Lingyi (api.01.ai)
+  "hunyuan.tencent.com",   // Tencent Hunyuan
+  "baidubce.com",          // Baidu / ERNIE (qianfan.baidubce.com)
+  "sensenova.cn",          // SenseTime / 商汤 (token.sensenova.cn) — D5: added so combo fallback (方案C) treats it as domestic
+  "baidu.com",             // Baidu generic (e.g. aip.baidubce.com subdomains) — D5: added for completeness
+  "tencentcloudapi.com",   // Tencent Cloud API generic — D5: added for completeness
+];
+
+function isDomesticDirectHost(targetUrl) {
+  try {
+    const hostname = new URL(targetUrl).hostname.toLowerCase();
+    return DOMESTIC_DIRECT_HOSTS.some(
+      (host) => hostname === host || hostname.endsWith(`.${host}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 const GOOGLE_DNS_SERVERS = ["8.8.8.8", "8.8.4.4"];
 const HTTPS_PORT = 443;
 const HTTP_SUCCESS_MIN = 200;
@@ -221,12 +305,36 @@ async function getDispatcher(proxyUrl) {
   if (!normalized) return null;
 
   if (!proxyDispatchers.has(normalized)) {
-    // Evict oldest entry if max size reached
-    if (proxyDispatchers.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
-      proxyDispatchers.delete(proxyDispatchers.keys().next().value);
-    }
+    // Stage 11.1.2: LRU's set() handles eviction automatically — the old
+    // manual `delete(keys().next().value)` was removed because the underlying
+    // Map is no longer exposed by the LRU wrapper.
     const { ProxyAgent } = await import("undici");
-    proxyDispatchers.set(normalized, new ProxyAgent({ uri: normalized }));
+    // D5 fix (方案A): connectTimeout/headersTimeout/bodyTimeout now read from
+    // FETCH_CONNECT_TIMEOUT_MS (default 8s, was hardcoded 5s/30s/60s). The old
+    // hardcoded values ignored FETCH_CONNECT_TIMEOUT_MS entirely, so reducing
+    // that env var had no effect on the underlying undici ProxyAgent — a dead
+    // Clash proxy still took 30s (headersTimeout) before failing, then fell
+    // back to direct connect (方案C now blocks that for foreign domains).
+    // 8s on all three means: TCP connect must complete in 8s, response headers
+    // must arrive within 8s of request start, and inter-chunk gaps ≤ 8s.
+    // Connection pool tuning (see docs/network-performance-audit.md §5.3):
+    // - keepAliveTimeout 30s: reuse pooled sockets for typical LLM bursty traffic
+    // - keepAliveMaxTimeout 60s: hard ceiling to refresh half-closed sockets
+    // - maxConnections 50: enough headroom for parallel combo/fusion requests
+    // - pipelining 1: keep ordering simple (LLM responses are not pipelined)
+    proxyDispatchers.set(
+      normalized,
+      new ProxyAgent({
+        uri: normalized,
+        connectTimeout: FETCH_CONNECT_TIMEOUT_MS,
+        keepAliveTimeout: 30_000,
+        keepAliveMaxTimeout: 60_000,
+        maxConnections: 50,
+        pipelining: 1,
+        bodyTimeout: FETCH_CONNECT_TIMEOUT_MS,
+        headersTimeout: FETCH_CONNECT_TIMEOUT_MS,
+      })
+    );
   }
 
   return proxyDispatchers.get(normalized);
@@ -306,9 +414,25 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     return originalFetch(vercelRelayUrl, { ...options, headers: relayHeaders });
   }
 
+  // Domestic direct connect: China mainland LLM providers are reachable from
+  // the container without Clash. Routing them through Clash caused HTTP 400
+  // and 30s connect timeouts (see docs/network-performance-audit.md §5.1).
+  // Fail-open: any error still bubbles up to the caller's retry/fallback.
+  if (isDomesticDirectHost(targetUrl)) {
+    dbg("PROXY", `domestic direct connect: ${new URL(targetUrl).hostname}`);
+    return originalFetch(url, options);
+  }
+
   const connectionProxyUrl = resolveConnectionProxyUrl(targetUrl, proxyOptions);
   const envProxyUrl = connectionProxyUrl ? null : normalizeProxyUrl(getEnvProxyUrl(targetUrl));
-  const proxyUrl = connectionProxyUrl || envProxyUrl;
+  let proxyUrl = connectionProxyUrl || envProxyUrl;
+
+  // P3 6.1: Skip proxies that recently failed (auto-rotation).
+  // If the resolved proxy is in cooldown, fall through to direct or env proxy.
+  if (proxyUrl && isProxyFailed(proxyUrl)) {
+    dbg("PROXY", `skipping failed proxy ${proxyUrl} (cooldown active)`);
+    proxyUrl = null; // fall through to direct connect
+  }
 
   // MITM DNS bypass: for known MITM-intercepted hosts, resolve real IP to avoid DNS spoof
   if (shouldBypassMitmDns(targetUrl)) {
@@ -339,11 +463,13 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       const dispatcher = await getDispatcher(proxyUrl);
       return await originalFetch(url, { ...options, dispatcher });
     } catch (proxyError) {
+      // P3 6.1: Mark proxy as failed so subsequent requests skip it.
+      markProxyFailed(proxyUrl, proxyError);
       // If strictProxy is enabled, fail hard instead of falling back to direct
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
       }
-      console.warn(`[ProxyFetch] Proxy failed, falling back to direct: ${proxyError.message}`);
+      console.warn(`[ProxyFetch] Proxy failed (marked for ${PROXY_COOLDOWN_MS / 1000}s cooldown), falling back to direct: ${proxyError.message}`);
       return originalFetch(url, options);
     }
   }

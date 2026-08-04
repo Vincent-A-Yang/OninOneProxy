@@ -1,0 +1,5 @@
+#!/bin/sh
+# Pre-commit: scan staged changes for secrets (node script, cross-platform).
+# Enable with: git config core.hooksPath .githooks
+git diff --cached | node .githooks/secret-scan.mjs
+exit $?

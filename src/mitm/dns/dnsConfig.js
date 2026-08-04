@@ -1,10 +1,10 @@
-const { exec, spawn, execSync } = require("child_process");
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
-const { log, err } = require("../logger");
-const { TOOL_HOSTS } = require("../../shared/constants/mitmToolHosts.js");
-const { runElevatedPowerShell, isAdmin } = require("../winElevated.js");
+import { exec, spawn, execSync } from "child_process";
+import fs from "fs";
+import path from "path";
+import os from "os";
+import { log, err } from "../logger.js";
+import { TOOL_HOSTS } from "../../shared/constants/mitmToolHosts.js";
+import { runElevatedPowerShell, isAdmin } from "../winElevated.js";
 
 /**
  * Atomic-ish write for Windows hosts file with rollback on failure.
@@ -12,8 +12,8 @@ const { runElevatedPowerShell, isAdmin } = require("../winElevated.js");
  * If anything fails mid-way, restore from `.bak`. Same-volume renames are atomic on NTFS.
  */
 function atomicWriteHostsWin(target, originalContent, newContent) {
-  const tmpNew = `${target}.9router.new`;
-  const tmpBak = `${target}.9router.bak`;
+  const tmpNew = `${target}.OninOneProxy.new`;
+  const tmpBak = `${target}.OninOneProxy.bak`;
   try {
     fs.writeFileSync(tmpNew, newContent, "utf8");
     try { fs.unlinkSync(tmpBak); } catch { /* none */ }
@@ -251,7 +251,7 @@ function removeAllDNSEntriesSync() {
   } catch { /* best effort during shutdown */ }
 }
 
-module.exports = {
+export {
   TOOL_HOSTS,
   addDNSEntry,
   removeDNSEntry,

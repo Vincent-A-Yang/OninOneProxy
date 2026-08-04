@@ -43,16 +43,19 @@ async function chatWith(jwt, ua) {
   return proxyAwareFetch(CHAT_URL, { method: "POST", headers, body: JSON.stringify(body) });
 }
 
-describe("MiMo Free bootstrap (live)", () => {
-  it("bootstrap returns 200 with JWT", async () => {
+// P2-2: Live tests — hit real MiMo endpoints (no mocks).
+// Skipped in CI/local runs to avoid network dependency and flakiness.
+// To run manually: npx vitest run tests/unit/mimo-free.live.test.js --no-skipped
+describe.skip("MiMo Free bootstrap (live)", () => {
+  it.skip("bootstrap returns 200 with JWT", async () => {
     const { status, jwt } = await bootstrapWith(CHROME_UA);
     expect(status).toBe(200);
     expect(jwt).toBeTruthy();
   });
 });
 
-describe("MiMo Free anti-abuse gate (live)", () => {
-  it("chat WITH Chrome User-Agent → 200", async () => {
+describe.skip("MiMo Free anti-abuse gate (live)", () => {
+  it.skip("chat WITH Chrome User-Agent → 200", async () => {
     const { jwt } = await bootstrapWith(CHROME_UA);
     const r = await chatWith(jwt, CHROME_UA);
     expect(r.status).toBe(200);

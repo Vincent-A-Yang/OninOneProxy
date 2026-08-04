@@ -123,6 +123,19 @@ export const CODEBUDDY_INTL_CONFIG = { ...PROVIDER_OAUTH["codebuddy-intl"] };
 // Kimchi OAuth Configuration (Browser token callback flow)
 export const KIMCHI_CONFIG = { ...PROVIDER_OAUTH["kimchi"] };
 
+// Trae CN OAuth Configuration (Import Token from Trae CN desktop client)
+// Cloud-IDE-JWT (RS256, ~14-day lifetime). ByteDance has not published a public
+// OAuth client_id, so we use import-token flow — same approach as OmniRoute intl.
+// tokenLifetimeDays: used as fallback when JWT has no exp claim
+export const TRAECN_CONFIG = {
+  ...PROVIDER_OAUTH["traecn"],
+  tokenStoragePaths: {
+    linux: "~/.config/Trae CN/User/globalStorage/state.vscdb",
+    macos: "/Users/<user>/Library/Application Support/Trae CN/User/globalStorage/state.vscdb",
+    windows: "%APPDATA%\\Trae CN\\User\\globalStorage\\state.vscdb",
+  },
+};
+
 // Grok CLI / Grok Build OAuth Configuration (Device Code Flow)
 // Endpoint: cli-chat-proxy.grok.com — same client_id as xai, different flow + scopes
 export const GROK_CLI_CONFIG = { ...PROVIDER_OAUTH["grok-cli"] };
@@ -210,7 +223,6 @@ export const PROVIDERS = {
   QODER: "qoder",
   IFLOW: "iflow",
   ANTIGRAVITY: "antigravity",
-  OPENAI: "openai",
   GITHUB: "github",
   KIRO: "kiro",
   CURSOR: "cursor",
@@ -223,6 +235,7 @@ export const PROVIDERS = {
   CODEBUDDY: "codebuddy-cn",
   CODEBUDDY_INTL: "codebuddy-intl",
   KIMCHI: "kimchi",
+  TRAECN: "traecn",
   GROK_CLI: "grok-cli",
   TRAE: "trae",
   WINDSURF: "windsurf",

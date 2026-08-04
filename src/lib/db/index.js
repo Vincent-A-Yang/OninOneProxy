@@ -67,6 +67,37 @@ export {
   saveRequestDetail, getRequestDetails, getRequestDetailById, getDistinctProviders,
 } from "./repos/requestDetailsRepo.js";
 
+// F3 Response cache
+export {
+  getCacheByHash, getCacheById, saveCacheEntry, getAllSemanticEntries,
+  getSemanticEntriesByModelProvider,
+  getTopCacheEntries, incrementCacheHit, deleteExpiredCache, clearAllCache,
+  clearCacheForProvider, clearCacheForModel,
+  getCacheStats,
+} from "./repos/cacheRepo.js";
+
+// F2 Smart Router state
+export {
+  getRouterState, saveRouterState, getAllRouterStates, deleteRouterState,
+} from "./repos/smartRouterStateRepo.js";
+
+// F5 Quota pool persistence
+export {
+  getAllSourceStates, getSourceStates, saveSourceState,
+  getCooldownList, deleteSourceState, clearAllSourceStates,
+} from "./repos/quotaPoolRepo.js";
+
+// F6 Provider rate/quota limits
+export {
+  getAllLimits, getLimitById, getLimitsByProvider, getLimitForSource, getLimitForModel,
+  saveLimit, deleteLimit, toggleLimit,
+} from "./repos/providerLimitsRepo.js";
+
+// Meta store (key-value _meta table)
+export {
+  getMeta, setMeta,
+} from "./helpers/metaStore.js";
+
 // Export/import full DB
 export async function exportDb() {
   const db = await getAdapter();

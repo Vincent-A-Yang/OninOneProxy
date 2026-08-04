@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
 import { access, constants } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";

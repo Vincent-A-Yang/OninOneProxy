@@ -19,6 +19,8 @@ import {
   refreshWindsurfToken,
   classifyOAuthRefreshError,
 } from "./tokenRefresh/providers.js";
+import { createLruMap } from "../utils/lruMap.js";
+import { MEMORY_CONFIG } from "../config/runtimeConfig.js";
 
 // Re-export all provider refresh functions (preserves public API for all consumers)
 export {
@@ -54,10 +56,13 @@ export function isUnrecoverableRefreshError(result) {
 }
 
 export function getRefreshLeadMs(provider) {
-  if (REFRESH_LEAD_MS[provider]) return REFRESH_LEAD_MS[provider];
+  let base = REFRESH_LEAD_MS[provider];
   // Legacy id after kimi-coding → kimi merge
-  if (provider === "kimi-coding" && REFRESH_LEAD_MS.kimi) return REFRESH_LEAD_MS.kimi;
-  return TOKEN_EXPIRY_BUFFER_MS;
+  if (!base && provider === "kimi-coding") base = REFRESH_LEAD_MS.kimi;
+  if (!base) base = TOKEN_EXPIRY_BUFFER_MS;
+  // Stagger refresh across multiple accounts: add random 0-10% jitter
+  // so simultaneous accounts don't all refresh at the same instant.
+  return base + Math.floor(Math.random() * base * 0.1);
 }
 
 export function parseVertexSaJson(apiKey) {
@@ -73,8 +78,17 @@ export function parseVertexSaJson(apiKey) {
   }
 }
 
-// Cache Vertex tokens keyed by service account email { token, expiresAt }
-const vertexTokenCache = new Map();
+// Stage 11.1.2: bounded LRU for Vertex service-account tokens. Previously an
+// unbounded Map — a deployment rotating through many service accounts would
+// accumulate entries indefinitely. The ceiling (vertexTokenCacheMaxSize,
+// default 100) is far above any realistic deployment (≤ 5 SAs); eviction
+// simply forces a re-mint on the next request for an evicted account, which
+// is safe (tokens are idempotent to mint within their 1h validity window).
+// The LRU returns the stored value directly, so existing `cached.expiresAt`
+// / `cached.token` access patterns are preserved.
+const vertexTokenCache = createLruMap({
+  maxEntries: MEMORY_CONFIG.vertexTokenCacheMaxSize,
+});
 
 export async function refreshVertexToken(saJson, log) {
   const cacheKey = saJson.client_email;

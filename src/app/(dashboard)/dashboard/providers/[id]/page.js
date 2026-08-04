@@ -7,6 +7,7 @@ import Image from "next/image";
 import { getProviderIconSrc, markProviderIconMissing } from "@/shared/utils/providerIcon";
 import { Card, Button, Badge, Input, Modal, CardSkeleton, OAuthModal, KiroOAuthWrapper, CursorAuthModal, IFlowCookieModal, GitLabAuthModal, Toggle, Select, EditConnectionModal, NoAuthProxyCard, ConfirmModal } from "@/shared/components";
 import { OAUTH_PROVIDERS, APIKEY_PROVIDERS, FREE_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, getProviderAlias, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
+import { isCustomProvider as isCustomProviderId } from "@/lib/providerNormalization";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
@@ -108,7 +109,30 @@ export default function ProviderDetailPage() {
     setShowAddApiKeyModal(true);
   };
 
-  const triggerAddConnection = () => {
+  const triggerAddConnection = async () => {
+    // One-click add for noAuth free providers (OmniRoute-style virtual
+    // instances). Creates a connection with no credentials; the server
+    // assigns authType "noauth" and auto-generates "{ProviderName} #{N}".
+    if (isFreeNoAuth) {
+      try {
+        setAddConnectionError("");
+        const res = await fetch("/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider: providerId, isActive: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setAddConnectionError(data.error || "Failed to add instance");
+          return;
+        }
+        await fetchConnections();
+      } catch (error) {
+        console.log("Error adding noauth instance:", error);
+        setAddConnectionError("Failed to add instance");
+      }
+      return;
+    }
     if (isOAuth) {
       triggerOAuthConnection();
       return;
@@ -152,6 +176,10 @@ export default function ProviderDetailPage() {
   const isOpenAICompatible = isOpenAICompatibleProvider(providerId);
   const isAnthropicCompatible = isAnthropicCompatibleProvider(providerId);
   const isCompatible = isOpenAICompatible || isAnthropicCompatible;
+  // True for any user-defined provider id (custom-*, openai-compatible-*,
+  // anthropic-compatible-*, custom-embedding-*). Used to surface a "Custom"
+  // badge in the header — see OninOneProxy 阶段 4.2.
+  const isCustomProvider = isCustomProviderId(providerId);
   const hasDualAuthModes = !isCompatible && isOAuth && supportsApiKeyAuth;
   const oauthConnectionLabel =
     providerId === "xai" ? "Grok Build OAuth"
@@ -1197,21 +1225,29 @@ export default function ProviderDetailPage() {
           if (notAdded.length === 0) return null;
           return (
             <div className="w-full mt-2">
-              <p className="text-xs text-text-muted mb-2">Suggested free models (≥200k context):</p>
+              <p className="text-xs text-text-muted mb-2">Available free models from provider:</p>
               <div className="flex flex-wrap gap-2">
-                {notAdded.map((m) => (
-                  <button
-                    key={m.id}
-                    onClick={async () => {
-                      await handleAddCustomModel(m.id, "llm", providerStorageAlias);
-                    }}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
-                    title={`${m.name} · ${(m.contextLength / 1000).toFixed(0)}k ctx`}
-                  >
-                    <span className="material-symbols-outlined text-[13px]">add</span>
-                    {m.id.split("/").pop()}
-                  </button>
-                ))}
+                {notAdded.map((m) => {
+                  const ctxLabel = typeof m.contextLength === "number" && m.contextLength > 0
+                    ? `${(m.contextLength / 1000).toFixed(0)}k ctx`
+                    : null;
+                  return (
+                    <button
+                      key={m.id}
+                      onClick={async () => {
+                        await handleAddCustomModel(m.id, "llm", providerStorageAlias);
+                      }}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
+                      title={ctxLabel ? `${m.name} · ${ctxLabel}` : m.name}
+                    >
+                      <span className="material-symbols-outlined text-[13px]">add</span>
+                      <span>{m.id.split("/").pop()}</span>
+                      {ctxLabel && (
+                        <span className="ml-1 font-mono text-[9px] text-text-muted/70">{ctxLabel}</span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           );
@@ -1234,6 +1270,22 @@ export default function ProviderDetailPage() {
                 </button>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* Empty state — no models available */}
+        {customModelRows.length === 0 &&
+          displayModels.length === 0 &&
+          suggestedModels.length === 0 && (
+          <div className="w-full text-center py-6 text-text-muted text-sm">
+            <span className="material-symbols-outlined text-[24px] mb-1 block">
+              {isFreeNoAuth ? "hourglass_empty" : "inbox"}
+            </span>
+            <p>
+              {isFreeNoAuth
+                ? "No models available. Free tier models will appear here once the provider's model list is fetched."
+                : "No models yet. Use \"Add Model\" above to add a custom model."}
+            </p>
           </div>
         )}
       </div>
@@ -1311,6 +1363,9 @@ export default function ProviderDetailPage() {
           <div className="min-w-0">
             <div className="flex items-center gap-3 flex-wrap">
               <h1 className="truncate text-2xl font-semibold tracking-tight sm:text-3xl">{providerInfo.name}</h1>
+              {isCustomProvider && (
+                <Badge variant="default" size="sm">Custom</Badge>
+              )}
               {(providerInfo.notice?.apiKeyUrl || providerInfo.notice?.signupUrl || providerInfo.website) && (
                 <a
                   href={providerInfo.notice?.apiKeyUrl || providerInfo.notice?.signupUrl || providerInfo.website}
@@ -1416,10 +1471,10 @@ export default function ProviderDetailPage() {
       )}
 
       {/* Connections */}
-      {isFreeNoAuth ? (
+      {isFreeNoAuth && (
         <NoAuthProxyCard providerId={providerId} />
-      ) : (
-        <Card>
+      )}
+      <Card>
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h2 className="text-lg font-semibold">Connections</h2>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
@@ -1495,7 +1550,7 @@ export default function ProviderDetailPage() {
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-3">
                 <div className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-primary/10 text-primary shrink-0">
-                  <span className="material-symbols-outlined text-[18px]">{isOAuth ? "lock" : "key"}</span>
+                  <span className="material-symbols-outlined text-[18px]">{isFreeNoAuth ? "bolt" : (isOAuth ? "lock" : "key")}</span>
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm text-text-muted">No connections yet</p>
@@ -1530,10 +1585,10 @@ export default function ProviderDetailPage() {
                     )}
                     <Button
                       size="sm"
-                      icon="add"
+                      icon={isFreeNoAuth ? "bolt" : "add"}
                       onClick={triggerAddConnection}
                     >
-                      {isCompatible ? "Add API Key" : (providerId === "iflow" ? "OAuth" : "Add Connection")}
+                      {isFreeNoAuth ? "Add Instance" : (isCompatible ? "Add API Key" : (providerId === "iflow" ? "OAuth" : "Add Connection"))}
                     </Button>
                   </>
                 )}
@@ -1620,11 +1675,11 @@ export default function ProviderDetailPage() {
                   ) : (
                     <Button
                       size="sm"
-                      icon="add"
+                      icon={isFreeNoAuth ? "bolt" : "add"}
                       onClick={triggerAddConnection}
                       className="w-full sm:w-auto"
                     >
-                      Add
+                      {isFreeNoAuth ? "Add Instance" : "Add"}
                     </Button>
                   )}
                 </div>
@@ -1632,7 +1687,6 @@ export default function ProviderDetailPage() {
             </>
           )}
         </Card>
-      )}
 
       {/* Models */}
       <Card>
@@ -1641,6 +1695,14 @@ export default function ProviderDetailPage() {
             <h2 className="text-lg font-semibold">
               {"Available Models"}
             </h2>
+            {(isFreeNoAuth || providerInfo?.hasFree) && (
+              <span
+                className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500"
+                title="Free tier — no API key required"
+              >
+                Free Tier
+              </span>
+            )}
             {providerThinkingLevels && (
               <select
                 value={thinkingMode}

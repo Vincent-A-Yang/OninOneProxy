@@ -11,6 +11,7 @@ import { getModelUpstreamId } from "../config/providerModels.js";
 import { DEFAULT_RETRY_CONFIG, HTTP_STATUS, resolveRetryEntry } from "../config/runtimeConfig.js";
 import { dbg } from "../utils/debugLog.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
+import { resolveSpoofOverrides } from "../services/oauthAntiBan.js";
 
 // SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
 const CODEX_SSE_RETRY_PATTERNS = ["server_is_overloaded", "service_unavailable_error"];
@@ -210,6 +211,21 @@ export class CodexExecutor extends BaseExecutor {
       credentials?.providerSpecificData?.accountId;
     if (typeof accountId === "string" && accountId && !headers["ChatGPT-Account-ID"]) {
       headers["ChatGPT-Account-ID"] = accountId;
+    }
+    // Stage 5.4: apply operator-configured spoof overrides on top of registry
+    // defaults (e.g. bump "User-Agent": "codex_cli_rs/0.140.0" without editing
+    // registry files). Fail-open: overrides that throw are silently ignored.
+    try {
+      const overrides = resolveSpoofOverrides("codex");
+      if (overrides && typeof overrides === "object") {
+        for (const [k, v] of Object.entries(overrides)) {
+          if (typeof k === "string" && (typeof v === "string" || typeof v === "number")) {
+            headers[k] = String(v);
+          }
+        }
+      }
+    } catch {
+      /* fail-open */
     }
     return headers;
   }

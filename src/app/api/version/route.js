@@ -1,11 +1,19 @@
 import https from "https";
+import fs from "fs";
 import pkg from "../../../../package.json" with { type: "json" };
 
-const NPM_PACKAGE_NAME = "9router";
+const NPM_PACKAGE_NAME = "OninOneProxy";
+const GITHUB_RELEASES_URL = "https://github.com/Vincent-A-Yang/OninOneProxy/releases";
 const VERSION_CACHE_TTL_MS = 3600000; // cache npm latest lookup for 1h
 
 // Survive hot reload; one cache per process
 const versionCache = (global.__npmVersionCache ??= { value: null, fetchedAt: 0 });
+
+// Detect deployment mode: Docker container vs npm global install
+function detectDeployMode() {
+  if (process.env.DOCKER === "true" || fs.existsSync("/.dockerenv")) return "docker";
+  return "npm";
+}
 
 // Fetch latest version from npm registry
 function fetchLatestVersion() {
@@ -56,6 +64,13 @@ export async function GET() {
   const latestVersion = await getLatestVersionCached();
   const currentVersion = pkg.version;
   const hasUpdate = latestVersion ? compareVersions(latestVersion, currentVersion) > 0 : false;
+  const deployMode = detectDeployMode();
+  const updateCmd = deployMode === "docker"
+    ? "docker compose pull && docker compose up -d"
+    : `npm i -g ${NPM_PACKAGE_NAME}@latest --prefer-online`;
+  const changelogUrl = latestVersion
+    ? `${GITHUB_RELEASES_URL}/tag/v${latestVersion}`
+    : GITHUB_RELEASES_URL;
 
-  return Response.json({ currentVersion, latestVersion, hasUpdate });
+  return Response.json({ currentVersion, latestVersion, hasUpdate, deployMode, updateCmd, changelogUrl });
 }

@@ -11,7 +11,7 @@ import { PROVIDERS } from "../config/providers.js";
 import { createErrorResult, parseUpstreamError, formatProviderError } from "../utils/error.js";
 import { HTTP_STATUS, TOKEN_SAVER_HEADER } from "../config/runtimeConfig.js";
 import { handleBypassRequest } from "../utils/bypassHandler.js";
-import { trackPendingRequest, appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
+import { trackPendingRequest, appendRequestLog, saveRequestDetail, saveRequestUsage } from "@/lib/usageDb.js";
 import { getExecutor } from "../executors/index.js";
 import { supportsGrokCliReasoningEffort } from "../config/grokCli.js";
 import { buildRequestDetail, extractRequestConfig } from "./chatCore/requestDetail.js";
@@ -25,11 +25,12 @@ import { injectPonytail } from "../rtk/ponytail.js";
 import { compressMessages, formatRtkLog } from "../rtk/index.js";
 import { compressWithHeadroom, formatHeadroomLog, formatHeadroomSizeLog, isHeadroomPhantomSavings } from "../rtk/headroom.js";
 import { compressWithPxpipe } from "../rtk/pxpipe.js";
-import { getCapabilitiesForModel } from "../providers/capabilities.js";
+import { getCapabilitiesForModel, getMaxOutputTokens } from "../providers/capabilities.js";
 import { stripUnsupportedModalities } from "../translator/concerns/modality.js";
 import { prefetchRemoteImages } from "../translator/concerns/prefetch.js";
 import { extractThinking } from "../translator/concerns/thinkingUnified.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
+import { accumulate as accumulateTokenSaverStats } from "@/lib/tokenSaverStats";
 
 /**
  * Core chat handler - shared between SSE and Worker
@@ -38,7 +39,7 @@ import { resolveSessionId } from "../utils/sessionManager.js";
  * @param {object} options.credentials - Provider credentials
  * @param {string} options.sourceFormatOverride - Override detected source format (e.g. "openai-responses")
  */
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomAsyncMode, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, isReasoningModel }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
@@ -78,6 +79,24 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     } else if (!body.reasoning_effort) {
       body = { ...body, reasoning_effort: mode };
     }
+  }
+
+  // Thinking depth auto-downgrade: clamp requested reasoning_effort to what the
+  // upstream model actually supports. Prevents errors when client requests "xhigh"
+  // but model only supports up to "high" (or "max" but model only has "medium").
+  if (body.reasoning_effort) {
+    try {
+      const { clampThinkingLevel } = await import("../providers/thinkingLevels.js");
+      const clamped = clampThinkingLevel(provider, model, body.reasoning_effort);
+      if (clamped === null) {
+        // Model has no reasoning support — strip reasoning_effort entirely
+        const { reasoning_effort, ...rest } = body;
+        body = rest;
+      } else if (clamped !== body.reasoning_effort) {
+        log?.debug?.("THINKING", `downgrade ${body.reasoning_effort} → ${clamped} for ${provider}/${model}`);
+        body = { ...body, reasoning_effort: clamped };
+      }
+    } catch { /* fail-open: keep original reasoning_effort */ }
   }
 
   const clientRequestedStreaming = body.stream === true || sourceFormat === FORMATS.ANTIGRAVITY || sourceFormat === FORMATS.GEMINI || sourceFormat === FORMATS.GEMINI_CLI;
@@ -193,14 +212,56 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Per-request opt-out: client can bypass all token savers via header
   const tokenSaverEnabled = clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
 
+  // Models that don't support tools (fail-open: strip to avoid 400)
+  if (!passthrough) {
+    const caps = getCapabilitiesForModel(provider, model);
+    if (caps.tools === false) {
+      if (translatedBody.tools) delete translatedBody.tools;
+      if (translatedBody.tool_choice) delete translatedBody.tool_choice;
+      if (translatedBody.messages) {
+        translatedBody.messages = translatedBody.messages.filter(msg => msg.role !== "tool");
+      }
+      log?.debug?.("TOOLS", `stripped tools for ${provider}/${model} (unsupported)`);
+    }
+  }
+
   // RTK: compress tool_result content
   const rtkStats = compressMessages(translatedBody, tokenSaverEnabled && rtkEnabled);
   const rtkLine = formatRtkLog(rtkStats);
   if (rtkLine) console.log(rtkLine);
 
   // Headroom: optional external proxy compression; fail open if proxy is absent.
+  // Stage 2.4: when headroomAsyncMode is enabled, fire the compress call in
+  // the background without awaiting — the current request is dispatched
+  // uncompressed for lowest latency, while Headroom warms its cache so the
+  // next identical prompt can hit synchronously. We pass a deep clone so the
+  // background task cannot race with the outbound request body.
   const headroomDiagnostics = {};
-  const headroomStats = await compressWithHeadroom(translatedBody, { enabled: tokenSaverEnabled && headroomEnabled, url: headroomUrl, model: upstreamModel, format: finalFormat, compressUserMessages: headroomCompressUserMessages, diagnostics: headroomDiagnostics });
+  let headroomStats = null;
+  if (tokenSaverEnabled && headroomEnabled) {
+    if (headroomAsyncMode) {
+      let bodySnapshot = null;
+      try { bodySnapshot = JSON.parse(JSON.stringify(translatedBody)); } catch { /* skip */ }
+      if (bodySnapshot) {
+        compressWithHeadroom(bodySnapshot, {
+          enabled: true,
+          url: headroomUrl,
+          model: upstreamModel,
+          format: finalFormat,
+          compressUserMessages: headroomCompressUserMessages,
+          diagnostics: headroomDiagnostics,
+          asyncMode: true,
+        }).catch(() => { /* fail-open: background refresh swallowed */ });
+        headroomDiagnostics.asyncMode = "background";
+      } else {
+        headroomDiagnostics.reason = "async snapshot failed";
+      }
+    } else {
+      headroomStats = await compressWithHeadroom(translatedBody, { enabled: true, url: headroomUrl, model: upstreamModel, format: finalFormat, compressUserMessages: headroomCompressUserMessages, diagnostics: headroomDiagnostics });
+    }
+  } else {
+    headroomDiagnostics.reason = "disabled";
+  }
   const headroomLine = formatHeadroomLog(headroomStats);
   const headroomSizeLine = formatHeadroomSizeLog(headroomDiagnostics);
   if (headroomLine) {
@@ -223,6 +284,37 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   if (tokenSaverEnabled && ponytailEnabled && ponytailLevel) {
     injectPonytail(translatedBody, finalFormat, ponytailLevel);
     xf.push(`PONYTAIL:${ponytailLevel}`);
+  }
+
+  // Token saver stats accumulator (fail-open, never blocks request flow)
+  try {
+    // Estimate caveman/ponytail savings: they reduce OUTPUT verbosity.
+    // Heuristic: ~20% of estimated input tokens as output savings (conservative).
+    const msgChars = (translatedBody.messages || []).reduce((s, m) => s + (typeof m.content === "string" ? m.content.length : JSON.stringify(m.content || "").length), 0);
+    const estInputTokens = Math.round(msgChars / 4);
+    const cavemanEstimate = (cavemanEnabled && cavemanLevel) ? Math.round(estInputTokens * 0.2) : 0;
+    const ponytailEstimate = (ponytailEnabled && ponytailLevel) ? Math.round(estInputTokens * 0.15) : 0;
+
+    accumulateTokenSaverStats({
+      rtk: rtkStats
+        ? {
+            tokensSaved: Math.max(0, (rtkStats.bytesBefore || 0) - (rtkStats.bytesAfter || 0)),
+            beforeTokens: rtkStats.bytesBefore || 0,
+            afterTokens: rtkStats.bytesAfter || 0,
+          }
+        : undefined,
+      headroom: headroomStats
+        ? {
+            tokensSaved: Math.max(0, (headroomStats.bytesBefore || 0) - (headroomStats.bytesAfter || 0)),
+            beforeTokens: headroomStats.bytesBefore || 0,
+            afterTokens: headroomStats.bytesAfter || 0,
+          }
+        : undefined,
+      caveman: { enabled: !!(cavemanEnabled && cavemanLevel), level: cavemanLevel || null, tokensSaved: cavemanEstimate },
+      ponytail: { enabled: !!(ponytailEnabled && ponytailLevel), level: ponytailLevel || null, tokensSaved: ponytailEstimate },
+    });
+  } catch {
+    // fail-open: stats tracking must never block the request
   }
 
   // PXPIPE: image bulky context (Claude-format bodies only), last saver before dispatch
@@ -289,6 +381,19 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     log?.debug?.("PROXY", `${provider.toUpperCase()} | ${model} | conn=${connectionName} | no_proxy=${proxyOptions.connectionNoProxy}`);
   }
 
+  // Task 15: 请求发送前，如果 translatedBody 中没有 max_tokens，使用 getMaxOutputTokens 填充。
+  // 不覆盖用户显式设置的值（chat.js 已处理 client body，此处是 safety net，
+  // 覆盖 combo / direct chatCore 调用路径）。Fail-open：任何错误不阻塞请求。
+  try {
+    if (typeof translatedBody.max_tokens !== "number") {
+      const maxOut = getMaxOutputTokens(provider, model);
+      translatedBody.max_tokens = maxOut;
+      log?.debug?.("TOKENS", `max_output_tokens=${maxOut} (chatCore fill, provider=${provider}, model=${model})`);
+    }
+  } catch (err) {
+    log?.warn?.("TOKENS", `chatCore getMaxOutputTokens failed (fail-open): ${err?.message || err}`);
+  }
+
   // Execute request
   let providerResponse, providerUrl, providerHeaders, finalBody;
   // Most executors return their registry format. Cursor AgentService is an
@@ -315,6 +420,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       pxpipe: pxpipeSummary,
       status: "error"
     })).catch(() => { });
+    saveRequestUsage({ provider, model, connectionId, apiKey, endpoint: body?.__endpoint || null, tokens: { prompt_tokens: 0, completion_tokens: 0 }, status: "error", timestamp: new Date().toISOString() }).catch(() => { });
 
     if (error.name === "AbortError") {
       streamController.handleError(error);
@@ -379,6 +485,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       pxpipe: pxpipeSummary,
       status: "error"
     })).catch(() => { });
+    saveRequestUsage({ provider, model, connectionId, apiKey, endpoint: body?.__endpoint || null, tokens: { prompt_tokens: 0, completion_tokens: 0 }, status: "error", timestamp: new Date().toISOString() }).catch(() => { });
 
     const errMsg = formatProviderError(new Error(message), provider, model, statusCode);
     if (log?.errorLine) {
@@ -389,7 +496,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     return createErrorResult(statusCode, errMsg, resetsAtMs);
   }
 
-  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log };
+  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, isReasoningModel, pxpipe: pxpipeSummary, reqTag, log };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
   const trackDone = () => trackPendingRequest(model, provider, connectionId, false);
 

@@ -109,7 +109,7 @@ const getPageInfo = (pathname) => {
   if (pathname.includes("/mitm"))
     return {
       title: "MITM Proxy",
-      description: "Intercept CLI tool traffic and route through 9Router",
+      description: "Intercept CLI tool traffic and route through OninOneProxy",
       icon: "security",
       breadcrumbs: [],
     };
@@ -137,7 +137,7 @@ const getPageInfo = (pathname) => {
   if (pathname.includes("/skills"))
     return {
       title: "Agent Skills",
-      description: "Copy a link and paste to your AI to use 9Router — no install needed",
+      description: "Copy a link and paste to your AI to use OninOneProxy — no install needed",
       icon: "extension",
       breadcrumbs: [],
     };
@@ -259,7 +259,7 @@ export default function Header({ onMenuClick, showMenuButton = true }) {
                     href={crumb.href}
                     className="text-text-muted hover:text-primary transition-colors"
                   >
-                    {crumb.label}
+                    {translate(crumb.label)}
                   </Link>
                 ) : (
                   <div className="flex items-center gap-2">

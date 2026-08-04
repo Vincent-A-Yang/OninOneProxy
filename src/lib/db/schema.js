@@ -152,6 +152,58 @@ export const TABLES = {
       "CREATE INDEX IF NOT EXISTS idx_rd_conn ON requestDetails(connectionId)",
     ],
   },
+  // F3: Response cache layer. Stores exact-hash hits + semantic embeddings.
+  // syncSchemaFromTables() auto-creates the table; no migration needed.
+  responseCache: {
+    columns: {
+      id: "TEXT PRIMARY KEY", // exact: requestHash; semantic: vector id
+      type: "TEXT NOT NULL", // "exact" | "semantic"
+      requestHash: "TEXT", // exact lookup key
+      requestEmbedding: "TEXT", // JSON array (semantic only)
+      requestBody: "TEXT NOT NULL", // original request body (debug)
+      responseObject: "TEXT NOT NULL", // cached response body string
+      responseHeaders: "TEXT", // JSON string of selected headers
+      provider: "TEXT",
+      model: "TEXT",
+      tokens: "INTEGER DEFAULT 0",
+      hits: "INTEGER DEFAULT 0",
+      createdAt: "TEXT NOT NULL",
+      lastHitAt: "TEXT",
+      expiresAt: "TEXT", // optional TTL
+      // P1 fix: temperature bucket for semantic-cache correctness guard.
+      // Written on every cache entry so trySemanticCache's guard sees a real
+      // value. NULL for legacy rows → guard skips (forward-compatible).
+      temperatureBucket: "TEXT",
+    },
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_rc_hash ON responseCache(requestHash)",
+      "CREATE INDEX IF NOT EXISTS idx_rc_type ON responseCache(type)",
+      "CREATE INDEX IF NOT EXISTS idx_rc_expires ON responseCache(expiresAt)",
+    ],
+  },
+  // F6 Provider rate/quota limits. Two scopes share this table:
+  //  - scope="provider": provider-level limit (id = provider name)
+  //  - scope="source":   per-source limit (id = `${provider}|${apiKeyMask}|${model}`)
+  // syncSchemaFromTables() auto-creates the table; no migration needed.
+  providerLimits: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      scope: "TEXT NOT NULL", // "provider" | "source"
+      provider: "TEXT NOT NULL",
+      apiKeyMask: "TEXT", // source scope only
+      model: "TEXT", // source scope only (optional)
+      rateWindows: "TEXT NOT NULL", // JSON: [{ window, count, unit }]
+      quota: "TEXT NOT NULL", // JSON: { tokens, unit, period }
+      enabled: "INTEGER NOT NULL DEFAULT 1",
+      notes: "TEXT",
+      createdAt: "TEXT NOT NULL",
+      updatedAt: "TEXT NOT NULL",
+    },
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_pl_provider ON providerLimits(provider)",
+      "CREATE INDEX IF NOT EXISTS idx_pl_scope ON providerLimits(scope)",
+    ],
+  },
 };
 
 export function buildCreateTableSql(name, def) {

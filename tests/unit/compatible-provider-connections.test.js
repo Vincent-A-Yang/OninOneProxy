@@ -33,7 +33,8 @@ async function setupTestContext(nodeData) {
     POST,
     getProviderConnections,
     cleanup() {
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      // Windows: SQLite file handles may still be open, causing EPERM on rmSync.
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* EPERM on Windows — temp dir auto-cleaned by OS */ }
     },
   };
 }

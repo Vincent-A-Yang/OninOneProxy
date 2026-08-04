@@ -70,6 +70,116 @@ export async function initializeApp() {
       safeRestartTunnel("unexpected-exit").catch(() => {});
     });
 
+    startWatchdog();
+    startNetworkMonitor();
+    autoStartMitm();
+    startQuotaAutoPing();
+    // Stage 5.4: hydrate OAuth anti-ban runtime config from persisted settings
+    // so the guards pick up the operator's last-known state on container boot.
+    // Fail-open: any error here is swallowed so app init never breaks.
+    try {
+      applyOAuthAntiBanSettings(settings);
+    } catch (e) {
+      console.warn("[InitApp] OAuth anti-ban settings sync failed:", e?.message || String(e));
+    }
+
+    // Stage C3: hydrate QuotaPool from persisted sources on startup so
+    // rate-limit/TPM windows are pre-aggregated before the first request.
+    // Fail-open: any error here is swallowed so app init never breaks.
+    try {
+      const { loadAllSources } = await import("@/lib/db/repos/quotaPoolRepo");
+      const { hydrateFromRepo } = await import("open-sse/services/quotaPool.js");
+      const sources = await loadAllSources();
+      const stats = await hydrateFromRepo(sources);
+      console.log(`[InitApp] QuotaPool hydrated: ${stats.success}/${stats.total} sources`);
+    } catch (e) {
+      console.warn("[InitApp] QuotaPool hydrate failed:", e?.message || String(e));
+    }
+
+    // D3: Pre-register all active apikey connections so the quota pool is
+    // populated immediately on startup. Without this, the pool is empty
+    // until each model is called for the first time, which means:
+    //   1. Dashboard shows no sources on fresh deployment
+    //   2. First request to each model triggers a registration (slight latency)
+    //   3. Per-key cooldown tracking only starts after first call
+    // Pre-registration is idempotent (registerSource dedupes by sourceId).
+    // Strategy: collect (provider, model) pairs from combos + connection
+    // defaultModels, then register every active apikey connection of that
+    // provider under each pair — so multiple keys per provider all land in
+    // the pool and the first-key-failure → second-key fallback works.
+    // Fail-open: any error here is swallowed so app init never breaks.
+    try {
+      const { getProviderConnections } = await import("@/lib/db/repos/connectionsRepo");
+      const { getCombos } = await import("@/lib/db/repos/combosRepo");
+      const { registerSource, getLogicalModelId } = await import("open-sse/services/quotaPool.js");
+
+      const activeConns = await getProviderConnections({ isActive: true });
+
+      // Group active apikey connections by provider (only those carrying a
+      // real apiKey — OAuth/access_token connections lazy-register at runtime
+      // when their tokens refresh, so we don't pre-register them here).
+      const connsByProvider = new Map();
+      for (const conn of activeConns) {
+        if (!conn.provider || !conn.apiKey) continue;
+        if (!connsByProvider.has(conn.provider)) connsByProvider.set(conn.provider, []);
+        connsByProvider.get(conn.provider).push(conn);
+      }
+
+      // Collect (provider|model) pairs to pre-register.
+      const pairs = new Set();
+
+      // Source 1: combos table — model strings in "provider/model" form.
+      try {
+        const combos = await getCombos();
+        for (const combo of combos) {
+          if (!Array.isArray(combo.models)) continue;
+          for (const m of combo.models) {
+            if (typeof m !== "string" || !m) continue;
+            const slash = m.indexOf("/");
+            if (slash > 0) {
+              const p = m.slice(0, slash);
+              const modelName = m.slice(slash + 1);
+              if (p && modelName) pairs.add(`${p}|${modelName}`);
+            }
+          }
+        }
+      } catch (e) {
+        console.warn("[InitApp] Combos read failed:", e?.message || String(e));
+      }
+
+      // Source 2: each active connection's defaultModel.
+      for (const conn of activeConns) {
+        if (!conn.defaultModel || !conn.provider) continue;
+        const dm = String(conn.defaultModel);
+        const slash = dm.indexOf("/");
+        const modelName = slash > 0 ? dm.slice(slash + 1) : dm;
+        if (modelName) pairs.add(`${conn.provider}|${modelName}`);
+      }
+
+      let registered = 0;
+      let skipped = 0;
+      for (const pair of pairs) {
+        const sepIdx = pair.indexOf("|");
+        const provider = pair.slice(0, sepIdx);
+        const model = pair.slice(sepIdx + 1);
+        const conns = connsByProvider.get(provider) || [];
+        if (conns.length === 0) { skipped++; continue; }
+        const logicalId = getLogicalModelId(`${provider}/${model}`);
+        for (const conn of conns) {
+          const id = registerSource(logicalId, {
+            provider,
+            apiKey: conn.apiKey,
+            model,
+          });
+          if (id) registered++;
+          else skipped++;
+        }
+      }
+
+      console.log(`[InitApp] QuotaPool pre-registered: ${registered} sources (${skipped} skipped, ${connsByProvider.size} providers)`);
+    } catch (e) {
+      console.warn("[InitApp] QuotaPool pre-registration failed:", e?.message || String(e));
+    }
     // Defer the heavy work — nothing here blocks incoming requests.
     setTimeout(() => {
       runHeavyStartup().catch((e) => console.error("[InitApp] deferred startup failed:", e.message));
@@ -112,6 +222,98 @@ async function runHeavyStartup() {
       .then(({ startQuotaAutoPing }) => startQuotaAutoPing())
       .catch((e) => console.log("[AutoPing] scheduler start failed:", e.message));
   }
+
+  // Hydrate OAuth anti-ban runtime config from persisted settings so the
+  // guards pick up the operator's last-known state on boot. Fail-open.
+  try {
+    const { applyOAuthAntiBanSettings } = await import("@/shared/services/oauthAntiBanSettings");
+    applyOAuthAntiBanSettings(settings);
+  } catch (e) {
+    console.warn("[InitApp] OAuth anti-ban settings sync failed:", e?.message || String(e));
+  }
+
+  // Hydrate QuotaPool from persisted sources so rate-limit/TPM windows are
+  // pre-aggregated before the first request. Fail-open.
+  try {
+    const { loadAllSources } = await import("@/lib/db/repos/quotaPoolRepo");
+    const { hydrateFromRepo } = await import("open-sse/services/quotaPool.js");
+    const sources = await loadAllSources();
+    const stats = await hydrateFromRepo(sources);
+    console.log(`[InitApp] QuotaPool hydrated: ${stats.success}/${stats.total} sources`);
+  } catch (e) {
+    console.warn("[InitApp] QuotaPool hydrate failed:", e?.message || String(e));
+  }
+
+  // Pre-register all active apikey connections so the quota pool is populated
+  // immediately instead of lazily on first call per model (D3). Idempotent.
+  // Fail-open: any error here is swallowed so app init never breaks.
+  try {
+    const { getProviderConnections } = await import("@/lib/db/repos/connectionsRepo");
+    const { getCombos } = await import("@/lib/db/repos/combosRepo");
+    const { registerSource, getLogicalModelId } = await import("open-sse/services/quotaPool.js");
+
+    const activeConns = await getProviderConnections({ isActive: true });
+
+    // OAuth/access_token connections lazy-register at runtime on token
+    // refresh; only pre-register connections carrying a real apiKey.
+    const connsByProvider = new Map();
+    for (const conn of activeConns) {
+      if (!conn.provider || !conn.apiKey) continue;
+      if (!connsByProvider.has(conn.provider)) connsByProvider.set(conn.provider, []);
+      connsByProvider.get(conn.provider).push(conn);
+    }
+
+    // Collect (provider|model) pairs from combos + connection defaultModels.
+    const pairs = new Set();
+    try {
+      const combos = await getCombos();
+      for (const combo of combos) {
+        if (!Array.isArray(combo.models)) continue;
+        for (const m of combo.models) {
+          if (typeof m !== "string" || !m) continue;
+          const slash = m.indexOf("/");
+          if (slash > 0) {
+            const p = m.slice(0, slash);
+            const modelName = m.slice(slash + 1);
+            if (p && modelName) pairs.add(`${p}|${modelName}`);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("[InitApp] Combos read failed:", e?.message || String(e));
+    }
+    for (const conn of activeConns) {
+      if (!conn.defaultModel || !conn.provider) continue;
+      const dm = String(conn.defaultModel);
+      const slash = dm.indexOf("/");
+      const modelName = slash > 0 ? dm.slice(slash + 1) : dm;
+      if (modelName) pairs.add(`${conn.provider}|${modelName}`);
+    }
+
+    let registered = 0;
+    let skipped = 0;
+    for (const pair of pairs) {
+      const sepIdx = pair.indexOf("|");
+      const provider = pair.slice(0, sepIdx);
+      const model = pair.slice(sepIdx + 1);
+      const conns = connsByProvider.get(provider) || [];
+      if (conns.length === 0) { skipped++; continue; }
+      const logicalId = getLogicalModelId(`${provider}/${model}`);
+      for (const conn of conns) {
+        const id = registerSource(logicalId, {
+          provider,
+          apiKey: conn.apiKey,
+          model,
+        });
+        if (id) registered++;
+        else skipped++;
+      }
+    }
+
+    console.log(`[InitApp] QuotaPool pre-registered: ${registered} sources (${skipped} skipped, ${connsByProvider.size} providers)`);
+  } catch (e) {
+    console.warn("[InitApp] QuotaPool pre-registration failed:", e?.message || String(e));
+  }
 }
 
 function hasQuotaAutoPingEnabled(settings) {
@@ -137,7 +339,7 @@ async function autoStartMitm(settings) {
     const activeKey = keys.find(k => k.isActive !== false);
 
     console.log("[InitApp] MITM was enabled, auto-starting...");
-    await startMitm(activeKey?.key || "sk_9router", password);
+    await startMitm(activeKey?.key || "sk_oninoneproxy", password);
     console.log("[InitApp] MITM auto-started");
     try {
       await restoreToolDNS(password);

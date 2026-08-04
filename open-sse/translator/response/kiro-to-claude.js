@@ -15,6 +15,7 @@
  */
 import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
+import { extractReasoningText } from "../concerns/reasoning.js";
 
 function stopThinkingBlock(state, results) {
   if (!state.thinkingBlockStarted) return;
@@ -101,7 +102,8 @@ export function kiroToClaudeResponse(chunk, state) {
   }
 
   // Reasoning / thinking content (Kiro reasoningContentEvent → reasoning_content).
-  const reasoningContent = delta.reasoning_content || delta.reasoning;
+  // Cover all vendor shapes: reasoning_content / reasoning / reasoning_details[].
+  const reasoningContent = extractReasoningText(delta);
   if (reasoningContent) {
     stopTextBlock(state, results);
     if (!state.thinkingBlockStarted) {

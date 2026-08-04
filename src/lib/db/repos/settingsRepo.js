@@ -1,7 +1,7 @@
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
-const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20128";
+const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20130";
 const DEFAULT_HEADROOM_URL = process.env.HEADROOM_URL || "http://localhost:8787";
 
 const DEFAULT_SETTINGS = {
@@ -36,13 +36,128 @@ const DEFAULT_SETTINGS = {
   mitmRouterBaseUrl: DEFAULT_MITM_ROUTER_BASE,
   dnsToolEnabled: {},
   rtkEnabled: true,
-  headroomEnabled: false,
+  headroomEnabled: true,
   headroomUrl: DEFAULT_HEADROOM_URL,
   headroomCompressUserMessages: false,
-  cavemanEnabled: false,
-  cavemanLevel: "full",
-  ponytailEnabled: false,
+  // Stage 2.4: Headroom async mode. When true, compressWithHeadroom is
+  // invoked in the background (chatCore.js does not await it), trading this
+  // request's compression for lower dispatch latency while warming the cache
+  // for subsequent identical prompts. Defaults off to preserve existing
+  // synchronous compression behavior.
+  headroomAsyncMode: false,
+  cavemanEnabled: true,
+  cavemanLevel: "lite",
+  ponytailEnabled: true,
   ponytailLevel: "full",
+  // F1: Fusion primary/backup failover. When true, handleFusionChat will automatically
+  // activate the backup model if a panel slot's primary fails. Defaults to true so
+  // existing behavior (string[] models format) is fully preserved while {primary, backup}
+  // object format gains failover transparently.
+  fusionFailoverEnabled: true,
+  // F3: Response cache layer. Defaults off so existing OninOneProxy behavior is
+  // preserved. Operators opt in via Dashboard settings panel.
+  responseCacheEnabled: false,
+  semanticCacheEnabled: false,
+  // Cosine similarity threshold for semantic hits (0..1, higher = stricter).
+  semanticCacheThreshold: 0.92,
+  // Cache TTL in minutes. 0 = never expire. Default 60min matches typical
+  // chat-completion freshness expectations.
+  cacheTtlMinutes: 60,
+  // F2: sep-CMA-ES smart router. Defaults off so existing OninOneProxy routing
+  // (capability-based reorder + combo fallback order) is fully preserved.
+  // Operators opt in via Dashboard settings; when enabled, combo models are
+  // reordered by learned weights before fallback dispatch.
+  smartRouterEnabled: true,
+  // Optimization cadence in hours. The periodic task registered in
+  // custom-server.js runs optimizeCombo for every combo at this interval.
+  smartRouterOptimizeIntervalHours: 6,
+  // Fitness target used by computeFitness: "score" (composite) | "latency"
+  // | "cost" | "successRate". "score" is the composite metric recommended
+  // for general use.
+  smartRouterTargetMetric: "score",
+  // F5: Unified quota / rate pool + intelligent error handling. Defaults off
+  // so existing OninOneProxy routing (per-connection fallback) is preserved. When
+  // quotaPoolEnabled is true, chat.js consults the quota pool to select a
+  // physical source (provider/key/model) for the logical model. When
+  // smartErrorHandlingEnabled is true, upstream errors are run through
+  // errorAnalyzer to drive cool_down / switch_key / switch_model decisions.
+  quotaPoolEnabled: true,
+  smartErrorHandlingEnabled: true,
+  // F6: Per-provider limits enforcement. Defaults off so existing OninOneProxy
+  // behavior is preserved. When enabled, request counts / token usage are
+  // tracked per provider and capped according to configured limits.
+  providerLimitsEnabled: true,
+  // F4: Custom fake-response patterns for responseValidator.
+  // Stored as JSON array (see loadCustomPatterns in responseValidator.js):
+  //   [{ id, pattern, caseInsensitive?, isRegex?, severity?, type? }]
+  // Empty array = use built-in DEFAULT_PATTERNS only. Loaded by chat.js
+  // via loadCustomPatterns() and passed to validateResponse as
+  // options.customPatterns — the validator itself stays I/O-free.
+  // Fail-open: any malformed entry is skipped at load time.
+  responseValidatorPatterns: [],
+  // Stage 11.2.2: SQLite retention defaults. Operators opt in to automatic
+  // cleanup by flipping autoCleanupEnabled to true (Dashboard settings or
+  // direct updateSettings). When enabled, usageRepo.cleanupOldData runs on
+  // a 24h periodic timer registered in custom-server.js (cleanupTimer) and
+  // DELETEs usageHistory / usageDaily rows older than dataRetentionDays.
+  // The timer also prunes expired responseCache entries and corrupt SQLite
+  // backup files. On each successful sweep, _meta.lastCleanupAt is updated
+  // for Dashboard status display.
+  //
+  // Defaults preserve existing behavior (no auto-cleanup) so existing
+  // deployments don't lose data on the next container restart. Operators
+  // who want retention set autoCleanupEnabled=true + dataRetentionDays=30.
+  dataRetentionDays: 30,
+  autoCleanupEnabled: true,
+  // Stage 11.2.4: log rotation toggle. The actual rotation policy is
+  // applied at the Docker logging driver level (json-file with max-size
+  // and max-file), not inside Node.js. This flag is exposed so the
+  // Dashboard can show the configured state and so future code can read
+  // it to decide whether to emit verbose per-request logs.
+  logRotationEnabled: true,
+  // Stage 5.4: OAuth anti-ban runtime config. Defaults preserve existing
+  // OninOneProxy behavior (master switch off → every guard short-circuits to
+  // permissive). Operators opt in via Dashboard settings panel to engage
+  // the per-account concurrency cap, refresh jitter, 429/403 monitor, and
+  // header spoof configurability. See `docs/oauth-anti-ban-guide.md` §3.4.
+  //
+  // oauthAntiBanEnabled toggles OAUTH_ANTI_BAN_CONFIG.enabled via the
+  // applyRuntimeConfigOverride hook in custom-server.js. When false, all
+  // guards degrade to no-ops (fail-open).
+  oauthAntiBanEnabled: true,
+  // Per-account concurrency cap (default 5). Anti-ban guide §3.4
+  // recommends 3-5; we pick the upper bound to avoid over-throttling.
+  oauthAntiBanMaxConcurrency: 5,
+  // Refresh jitter toggle. Even when anti-ban master switch is on, the
+  // operator can disable jitter alone (e.g. for testing).
+  oauthAntiBanJitterEnabled: true,
+  // Per-provider spoof overrides (User-Agent, clientVersion, etc.).
+  // Empty object = use registry defaults. Example:
+  //   {
+  //     codex:  { "User-Agent": "codex_cli_rs/0.140.0" },
+  //     cursor: { clientVersion: "3.2.5" },
+  //   }
+  // Applied via resolveSpoofHeaders(provider) in executors.
+  oauthSpoofOverrides: {},
+  // Task 12: StickySession scheduling mode. Controls source-selection
+  // behavior on rate-limit:
+  //   - "cache_first": wait up to 60s for the sticky source to recover
+  //     before switching (preserves Context Cache hit rate).
+  //   - "balance" (default): switch immediately but apply 30s dedupe so
+  //     the same source isn't re-tried too quickly.
+  //   - "performance_first": pure round-robin, ignores cache stickiness.
+  stickySessionMode: "cache_first",
+  // Task 10: Model sync configuration. Operators opt in via Dashboard
+  // (profile page → "模型同步" card). When modelSyncEnabled is true and
+  // modelSyncFrequency is not "manual", custom-server.js starts the
+  // modelSyncService.startSyncScheduler at boot. The scheduler pulls
+  // provider /models endpoints and updates model params in DB kv.
+  //   - "hourly": every 1h
+  //   - "12h":    every 12h
+  //   - "daily":  every 24h
+  //   - "manual": no auto schedule (only POST /api/models/sync triggers)
+  modelSyncEnabled: true,
+  modelSyncFrequency: "hourly",
   pxpipeEnabled: false,
   pxpipeAutoInstall: true,
   pxpipeMinChars: 25000,

@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import { readdirSync, unlinkSync } from "fs";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
@@ -108,9 +109,10 @@ async function getConnectionMapCached() {
   if (Date.now() - connCache.ts < CONN_CACHE_TTL_MS) return connCache.map;
   try {
     const { getProviderConnections } = await import("./connectionsRepo.js");
+    const { resolveProviderName } = await import("@/shared/utils/resolveProviderName");
     const all = await getProviderConnections();
     const map = {};
-    for (const c of all) map[c.id] = c.name || c.email || c.id;
+    for (const c of all) map[c.id] = resolveProviderName(c.id, c.email || c.name, c.provider);
     connCache.map = map;
     connCache.ts = Date.now();
   } catch {}
@@ -354,8 +356,9 @@ export async function getUsageStats(period = "all") {
 
   let allConnections = [];
   try { allConnections = await getProviderConnections(); } catch {}
+  const { resolveProviderName } = await import("@/shared/utils/resolveProviderName");
   const connectionMap = {};
-  for (const c of allConnections) connectionMap[c.id] = c.name || c.email || c.id;
+  for (const c of allConnections) connectionMap[c.id] = resolveProviderName(c.id, c.email || c.name, c.provider);
 
   const providerNodeNameMap = {};
   try {
@@ -751,8 +754,9 @@ export async function getRecentLogs(limit = 200) {
     const connMap = {};
     try {
       const { getProviderConnections } = await import("./connectionsRepo.js");
+      const { resolveProviderName } = await import("@/shared/utils/resolveProviderName");
       const connections = await getProviderConnections();
-      for (const c of connections) connMap[c.id] = c.name || c.email || "";
+      for (const c of connections) connMap[c.id] = resolveProviderName(c.id, c.email || c.name, c.provider);
     } catch {}
 
     return rows.map((r) => {
@@ -769,4 +773,128 @@ export async function getRecentLogs(limit = 200) {
     console.error("[usageRepo] getRecentLogs failed:", e.message);
     return [];
   }
+}
+
+// === Stage 11.2.2 Data retention cleanup ===
+//
+// Periodic DELETE of usageHistory + usageDaily rows older than `days`. Called
+// from a periodic timer (registered alongside smartRouterTimer in
+// custom-server.js) when settings.autoCleanupEnabled === true.
+//
+// Design:
+//   - Fail-open: any error (DB locked, schema mismatch) is logged and the
+//     function returns { deleted: 0 } — the timer keeps firing.
+//   - Transactional: both DELETEs run inside one better-sqlite3 transaction
+//     so partial cleanup never happens (either both tables are pruned or
+//     neither is). This matches the existing saveRequestUsage pattern.
+//   - Lifetime counter preserved: _meta.totalRequestsLifetime is INTENTIONALLY
+//     NOT decremented — lifetime count is a monotonic counter, the daily
+//     breakdown is what gets pruned. Operators who want strict consistency
+//     can rebuild _meta from `SELECT COUNT(*) FROM usageHistory` post-cleanup.
+//   - Date math: cutoff is computed in LOCAL time (matches getLocalDateKey)
+//     so a "30-day retention" actually prunes anything older than 30 local
+//     midnights, not 30*86400000ms ago. This aligns with how usageDaily rows
+//     are keyed (local date string).
+//   - Return value: { historyDeleted, dailyDeleted, cutoffIso } so callers
+//     (timer / Dashboard) can log the result.
+export async function cleanupOldData(retentionDays = 30) {
+  const days = Math.max(1, parseInt(retentionDays, 10) || 30);
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - days);
+  // Align to local midnight so we delete whole days, not partial.
+  cutoffDate.setHours(0, 0, 0, 0);
+  const cutoffIso = cutoffDate.toISOString();
+  const cutoffDateKey = `${cutoffDate.getFullYear()}-${String(cutoffDate.getMonth() + 1).padStart(2, "0")}-${String(cutoffDate.getDate()).padStart(2, "0")}`;
+
+  let historyDeleted = 0;
+  let dailyDeleted = 0;
+  let transactionError = null;
+
+  try {
+    const db = await getAdapter();
+
+    db.transaction(() => {
+      const hRes = db.run(
+        `DELETE FROM usageHistory WHERE timestamp < ?`,
+        [cutoffIso]
+      );
+      historyDeleted = hRes?.changes || 0;
+
+      const dRes = db.run(
+        `DELETE FROM usageDaily WHERE dateKey < ?`,
+        [cutoffDateKey]
+      );
+      dailyDeleted = dRes?.changes || 0;
+    })();
+  } catch (e) {
+    // Fail-open: log and record the error — usageHistory/usageDaily cleanup
+    // is independent of cache cleanup below, so we still attempt the cache
+    // sweep before returning. The caller sees error + zero usage counts.
+    transactionError = e?.message || String(e);
+    console.error("[usageRepo] cleanupOldData (usage) failed:", transactionError);
+  }
+
+  // P1 fix: prune expired cache entries (responseCache table) as part of the
+  // periodic cleanup. deleteExpiredCache() uses its own TTL (expiresAt column)
+  // independent of retentionDays — TTL-expired rows are always safe to delete
+  // regardless of age. Fail-open: cache cleanup errors do NOT affect the
+  // usageHistory/usageDaily result above (and vice-versa). Dynamic import
+  // avoids any module-load cycle and matches the existing pattern in this file.
+  let cacheDeleted = 0;
+  try {
+    const { deleteExpiredCache } = await import("./cacheRepo.js");
+    cacheDeleted = await deleteExpiredCache();
+  } catch (e) {
+    console.error("[usageRepo] cleanupOldData (cache) failed:", e?.message || String(e));
+  }
+
+  // P1 fix: age-based cleanup for responseCache entries without expiresAt.
+  // deleteExpiredCache() above only removes entries whose explicit TTL
+  // (expiresAt) has lapsed. Entries with no expiresAt (NULL or '') would
+  // accumulate forever. This sweep uses the same cutoff as usageHistory so
+  // the cache cannot grow unbounded from entries with no TTL set.
+  // Fail-open: errors return 0, do not throw.
+  let cacheAgedDeleted = 0;
+  try {
+    const db = await getAdapter();
+    const cRes = db.run(
+      `DELETE FROM responseCache WHERE createdAt < ?`,
+      [cutoffIso]
+    );
+    cacheAgedDeleted = cRes?.changes || 0;
+  } catch (e) {
+    console.error("[usageRepo] cleanupOldData (aged cache) failed:", e?.message || String(e));
+  }
+
+  // P1-1: prune corrupt SQLite backup files. When the DB driver detects a
+  // corrupt data.sqlite it renames the file to data.sqlite.corrupt-YYYYMMDD
+  // before recreating a fresh DB. Over time these backups accumulate and
+  // waste disk. We keep the latest 1 (for forensic/debug) and delete the
+  // rest. Fail-open: any fs error returns 0 deletions, does not throw.
+  let corruptFilesDeleted = 0;
+  try {
+    const CORRUPT_DB_DIR = "/app/data/db";
+    const corruptFiles = readdirSync(CORRUPT_DB_DIR)
+      .filter((f) => /^data\.sqlite\.corrupt-\d{8}$/.test(f));
+    if (corruptFiles.length > 1) {
+      // Sort by embedded date descending (newest first).
+      corruptFiles.sort((a, b) => {
+        const da = a.match(/corrupt-(\d{8})$/)?.[1] || "";
+        const db = b.match(/corrupt-(\d{8})$/)?.[1] || "";
+        return db.localeCompare(da);
+      });
+      // Keep corruptFiles[0] (newest), delete the rest.
+      for (let i = 1; i < corruptFiles.length; i++) {
+        unlinkSync(`${CORRUPT_DB_DIR}/${corruptFiles[i]}`);
+        corruptFilesDeleted++;
+      }
+    }
+  } catch (e) {
+    console.error("[usageRepo] cleanupOldData (corrupt files) failed:", e?.message || String(e));
+    corruptFilesDeleted = 0;
+  }
+
+  const result = { historyDeleted, dailyDeleted, cutoffIso, cutoffDateKey, cacheDeleted, cacheAgedDeleted, corruptFilesDeleted };
+  if (transactionError) result.error = transactionError;
+  return result;
 }

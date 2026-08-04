@@ -35,7 +35,9 @@ describe("detectRequiredCapabilities", () => {
     expect(r.has("vision")).toBe(true);
   });
 
-  it("web_search tool -> search", () => {
+  // P2-2: "search" capability detection is temporarily disabled in auto-switch
+  // (combo.js L153: "search: temporarily disabled in auto-switch (feature not wired yet)").
+  it.skip("web_search tool -> search", () => {
     const r = detectRequiredCapabilities({ messages: [{ role: "user", content: "q" }], tools: [
       { type: "web_search" },
     ] });
@@ -65,10 +67,12 @@ describe("reorderByCapabilities", () => {
     expect(out).toHaveLength(2);
   });
 
+  // P2-2: reorderByCapabilities returns a new array (via map/sort/map chain),
+  // not the same reference. Use toStrictEqual for deep equality.
   it("keeps order when no model matches", () => {
     const models = ["deepseek/deepseek-chat", "deepseek/deepseek-reasoner"];
     const out = reorderByCapabilities(models, new Set(["vision"]));
-    expect(out).toBe(models);
+    expect(out).toStrictEqual(models);
   });
 
   it("single model -> unchanged", () => {

@@ -34,6 +34,45 @@ export function pickProxyPoolId(poolIds, strategy, providerId) {
 }
 
 /**
+ * Domestic (China mainland) provider hosts that should bypass Clash proxy.
+ * These upstreams are directly reachable from the container without a proxy;
+ * routing them through Clash caused HTTP 400 / 30s timeouts (see
+ * docs/network-performance-audit.md §5.1).
+ *
+ * Matching is suffix-based: "deepseek.com" matches "api.deepseek.com".
+ */
+const DOMESTIC_DIRECT_HOSTS = [
+  "deepseek.com",          // DeepSeek (api.deepseek.com)
+  "moonshot.cn",           // Kimi (api.moonshot.cn)
+  "aliyuncs.com",          // Qwen / DashScope (dashscope.aliyuncs.com)
+  "bigmodel.cn",           // GLM / Zhipu (open.bigmodel.cn)
+  "baichuan-ai.com",       // Baichuan (api.baichuan-ai.com)
+  "xf-yun.com",            // iFlytek Spark (spark-api.xf-yun.com)
+  "volcengine.com",        // Volcano / Doubao (ark.cn-beijing.volces.com)
+  "minimaxi.com",          // MiniMax (api.minimaxi.com)
+  "stepfun.com",           // Stepfun (api.stepfun.com)
+  "01.ai",                 // Yi / Lingyi (api.01.ai)
+  "hunyuan.tencent.com",   // Tencent Hunyuan
+  "baidubce.com",          // Baidu / ERNIE (qianfan.baidubce.com)
+];
+
+/**
+ * Check if a target URL points to a domestic provider that should bypass proxy.
+ * @param {string} targetUrl - The URL being fetched
+ * @returns {boolean} true if the host matches a domestic direct-connect entry
+ */
+export function isDomesticDirectHost(targetUrl) {
+  try {
+    const hostname = new URL(targetUrl).hostname.toLowerCase();
+    return DOMESTIC_DIRECT_HOSTS.some(
+      (host) => hostname === host || hostname.endsWith(`.${host}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Normalize legacy proxy configuration.
  */
 function normalizeLegacyProxy(providerSpecificData = {}) {

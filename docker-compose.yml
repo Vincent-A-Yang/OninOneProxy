@@ -1,30 +1,62 @@
+name: oninoneproxy
+
 services:
-  9router:
-    image: decolua/9router:latest
-    container_name: 9router
+  oninoneproxy:
+    # F4: Build from local source so F1 (Fusion failover) and later enhancements ship
+    # in the running container. Image tag carries the build provenance.
+    image: oninoneproxy:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: oninoneproxy
     restart: always
     ports:
-      - "20128:20128"
+      - "127.0.0.1:20130:20130"
     volumes:
-      - 9router-data:/app/data
+      - oninoneproxy-data:/app/data
     env_file:
       - .env
     environment:
       DATA_DIR: /app/data
-      PORT: "20128"
+      PORT: "20130"
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
       HEADROOM_URL: http://headroom:8787
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:20130/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     depends_on:
-      - headroom
+      headroom:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '2.0'
 
   headroom:
-    image: ghcr.io/chopratejas/headroom:latest
+    # NOTE: headroom is an optional companion service and is disabled by default.
+    # The upstream image has no version tags other than :latest; pin to a digest
+    # for reproducible deployments once a stable tag is published.
+    image: ghcr.io/chopratejas/headroom@sha256:50b85d8e320cfcdf1b38919bb7ae067b93ff7a8de0a93f05b2c1246370200d1c
     container_name: headroom
     restart: always
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8787/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1.0'
 
 volumes:
-  9router-data:
-    name: 9router-data
+  oninoneproxy-data:
+    external: true   # 数据卷独立于编排生命周期, compose down -v 也不会误删

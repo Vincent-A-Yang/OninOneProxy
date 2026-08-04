@@ -11,20 +11,34 @@ const useProviderStore = create((set, get) => ({
 
   setProviders: (providers) => set({ providers, lastFetched: Date.now() }),
 
-  addProvider: (provider) =>
-    set((state) => ({ providers: [provider, ...state.providers] })),
+  // Optimistic local mutation + cache invalidation. The local array is
+  // updated immediately for snappy UI, but lastFetched is reset so that any
+  // subsequent fetchProviders({}) (without force) goes to the network and
+  // retrieves the authoritative backend state. This prevents the
+  // "OmniRoute-style" front-end/back-end drift where one component mutates
+  // via API but another component still reads stale cached data within
+  // CLIENT_STORE_TTL_MS (60s). The mutation is only called by consumers
+  // AFTER a successful POST/PUT/DELETE, so the optimistic update is safe.
+  addProvider: (provider) => {
+    set((state) => ({ providers: [provider, ...state.providers] }));
+    get().invalidate();
+  },
 
-  updateProvider: (id, updates) =>
+  updateProvider: (id, updates) => {
     set((state) => ({
       providers: state.providers.map((p) =>
         p._id === id ? { ...p, ...updates } : p
       ),
-    })),
+    }));
+    get().invalidate();
+  },
 
-  removeProvider: (id) =>
+  removeProvider: (id) => {
     set((state) => ({
       providers: state.providers.filter((p) => p._id !== id),
-    })),
+    }));
+    get().invalidate();
+  },
 
   invalidate: () => set({ lastFetched: 0 }),
 

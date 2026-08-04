@@ -1,17 +1,22 @@
-const https = require("https");
-const http2 = require("http2");
-const tls = require("tls");
-const fs = require("fs");
-const path = require("path");
-const dns = require("dns");
-const { promisify } = require("util");
-const { execSync } = require("child_process");
-const { log, err, dumpRequest, createResponseDumper, clearDumpDir } = require("./logger");
-const { IS_DEV, LSOF_BIN, TARGET_HOSTS, URL_PATTERNS, MODEL_SYNONYMS, MODEL_PATTERNS, MODEL_NO_MAP, getToolForHost, extractModel } = require("./config");
-const { DATA_DIR, MITM_DIR } = require("./paths");
-const { generateCert, getCertForDomain } = require("./cert/generate");
-const { getMitmAlias } = require("./dbReader");
-const { applyAntigravityIdeVersionOverride } = require("./antigravityIdeVersion");
+import https from "https";
+import http2 from "http2";
+import tls from "tls";
+import fs from "fs";
+import path from "path";
+import dns from "dns";
+import { promisify } from "util";
+import { execSync } from "child_process";
+import { log, err, dumpRequest, createResponseDumper, clearDumpDir } from "./logger.js";
+import { IS_DEV, LSOF_BIN, TARGET_HOSTS, URL_PATTERNS, MODEL_SYNONYMS, MODEL_PATTERNS, MODEL_NO_MAP, getToolForHost, extractModel } from "./config.js";
+import { DATA_DIR, MITM_DIR } from "./paths.js";
+import { generateCert, getCertForDomain } from "./cert/generate.js";
+import { getMitmAlias } from "./dbReader.js";
+import { applyAntigravityIdeVersionOverride } from "./antigravityIdeVersion.js";
+import * as antigravityHandler from "./handlers/antigravity.js";
+import * as copilotHandler from "./handlers/copilot.js";
+import * as kiroHandler from "./handlers/kiro.js";
+import * as cursorHandler from "./handlers/cursor.js";
+import { removeAllDNSEntriesSync } from "./dns/dnsConfig.js";
 const LOCAL_PORT = 443;
 const IS_WIN = process.platform === "win32";
 const ENABLE_FILE_LOG = IS_DEV;
@@ -27,10 +32,10 @@ const HOST_REWRITE = {
 };
 
 const handlers = {
-  antigravity: require("./handlers/antigravity"),
-  copilot: require("./handlers/copilot"),
-  kiro: require("./handlers/kiro"),
-  cursor: require("./handlers/cursor"),
+  antigravity: antigravityHandler,
+  copilot: copilotHandler,
+  kiro: kiroHandler,
+  cursor: cursorHandler,
 };
 
 // ── SSL / SNI ─────────────────────────────────────────────────
@@ -43,7 +48,7 @@ function sniCallback(servername, cb) {
     if (certCache.has(servername)) return cb(null, certCache.get(servername));
     const certData = getCertForDomain(servername);
     if (!certData) return cb(new Error(`Failed to generate cert for ${servername}`));
-    const ctx = require("tls").createSecureContext({
+    const ctx = tls.createSecureContext({
       key: certData.key,
       cert: `${certData.cert}\n${rootCAPem}`
     });
@@ -303,7 +308,7 @@ const server = https.createServer(sslOptions, async (req, res) => {
     const bodyBuffer = await collectBodyRaw(req);
     if (ENABLE_FILE_LOG) dumpRequest(req, bodyBuffer, "raw");
 
-    // Anti-loop: skip requests from 9Router
+    // Anti-loop: skip requests from OninOneProxy
     if (req.headers[INTERNAL_REQUEST_HEADER.name] === INTERNAL_REQUEST_HEADER.value) {
       return passthrough(req, res, bodyBuffer);
     }
@@ -389,7 +394,6 @@ server.on("error", (e) => {
   process.exit(1);
 });
 
-const { removeAllDNSEntriesSync } = require("./dns/dnsConfig");
 let isShuttingDown = false;
 const shutdown = () => {
   if (isShuttingDown) return;

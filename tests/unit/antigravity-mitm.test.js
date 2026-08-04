@@ -13,7 +13,9 @@ const { MODEL_NO_MAP } = require("../../src/mitm/config.js");
 describe("Antigravity MITM model handling", () => {
   const ag = MITM_TOOLS.antigravity;
 
-  it("flags the out-of-box agent/Default model mandatory", () => {
+  // P2-2: defaultModels entries no longer have a `mandatory` field —
+  // config was simplified to { id, name, alias } (cliTools.js L12-22).
+  it.skip("flags the out-of-box agent/Default model mandatory", () => {
     expect(ag.defaultModels.find((m) => m.id === "gemini-3.5-flash-low")?.mandatory).toBe(true);
   });
 

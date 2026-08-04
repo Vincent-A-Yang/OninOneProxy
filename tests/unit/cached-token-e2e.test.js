@@ -20,7 +20,9 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
-  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  // Windows: SQLite file handles may still be open, causing EPERM on rmSync.
+  // Graceful cleanup — best-effort, don't fail the suite on cleanup errors.
+  try { if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* EPERM on Windows — temp dir auto-cleaned by OS */ }
   if (originalDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = originalDataDir;
 });

@@ -47,8 +47,8 @@
       "loadProjectApiUrl": "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
       "tokenUrl": "https://oauth2.googleapis.com/token"
     },
-    "clientId": "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
-    "clientSecret": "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",
+    "clientId": "",
+    "clientSecret": "",
     "tokenUrl": "https://oauth2.googleapis.com/token"
   },
   "assemblyai": {
@@ -288,15 +288,15 @@
       "quotaUrl": "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota",
       "loadCodeAssistUrl": "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
     },
-    "clientId": "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com",
-    "clientSecret": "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",
+    "clientId": "",
+    "clientSecret": "",
     "tokenUrl": "https://oauth2.googleapis.com/token"
   },
   "gemini": {
     "baseUrl": "https://generativelanguage.googleapis.com/v1beta/models",
     "format": "gemini",
-    "clientId": "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com",
-    "clientSecret": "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",
+    "clientId": "",
+    "clientSecret": "",
     "auth": {
       "apiKey": {
         "header": "x-goog-api-key",
@@ -455,7 +455,7 @@
     },
     "format": "openai",
     "clientId": "10009311001",
-    "clientSecret": "4Z3YjXycVsQvyGF1etiNlIBB4RsqSDtW",
+    "clientSecret": "YOUR_IFLOW_CLIENT_SECRET",
     "tokenUrl": "https://iflow.cn/oauth/token"
   },
   "kilocode": {
@@ -548,7 +548,6 @@
     "headers": {
       "Content-Type": "application/json",
       "Accept": "application/vnd.amazon.eventstream",
-      "X-Amz-Target": "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
       "User-Agent": "AWS-SDK-JS/3.0.0 kiro-ide/1.0.0",
       "X-Amz-User-Agent": "aws-sdk-js/3.0.0 kiro-ide/1.0.0"
     },
@@ -967,8 +966,27 @@
     "validateUrl": "https://api.morphllm.com/v1/models",
     "format": "openai"
   },
-  "devin-cli": {
-    "baseUrl": "devin://acp/stdio",
+  "poolside": {
+    "baseUrl": "https://inference.poolside.ai/v1/chat/completions",
+    "validateUrl": "https://inference.poolside.ai/v1/models",
     "format": "openai"
+  },
+  "trae-cn": {
+    "baseUrl": "https://api.trae.com.cn/v1/chat/completions",
+    "format": "openai",
+    "headers": {
+      "User-Agent": "Trae/1.0.0"
+    },
+    "retry": {
+      "429": {
+        "attempts": 3
+      },
+      "503": {
+        "attempts": 2
+      }
+    },
+    "clientId": "YOUR_TRAECN_CLIENT_ID",
+    "clientSecret": "",
+    "tokenUrl": "https://auth.trae.com.cn/oauth/token"
   }
 }

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import PropTypes from "prop-types";
+import { translate } from "@/i18n/runtime";
 import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import {
@@ -15,7 +16,7 @@ import {
 import { clientPingUrl, clientPingAny } from "./endpointPing";
 import EndpointRow from "./components/EndpointRow";
 import StatusAlert from "./components/StatusAlert";
-import Tooltip from "./components/Tooltip";
+import Tooltip from "@/shared/components/Tooltip";
 import SecurityWarning from "./components/SecurityWarning";
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
@@ -948,6 +949,33 @@ export default function APIPageClient({ machineId }) {
         )}
       </Card>
 
+      {/* Supported Protocols */}
+      <Card>
+        <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+          <span className="material-symbols-outlined text-primary">swap_horiz</span>
+          {translate("Supported Protocols")}
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
+          {[
+            { label: "OpenAI Chat", path: "/v1/chat/completions", desc: "GPT / Claude / Gemini / DeepSeek" },
+            { label: "OpenAI Responses", path: "/v1/responses", desc: "Codex / o-series" },
+            { label: "Anthropic Messages", path: "/v1/messages", desc: "Claude native format" },
+            { label: "Gemini", path: "/v1beta/models/{model}:generateContent", desc: "Gemini native format" },
+            { label: "Embeddings", path: "/v1/embeddings", desc: "RAG / semantic search" },
+            { label: "Image Generation", path: "/v1/images/generations", desc: "DALL-E / FLUX / Imagen" },
+            { label: "TTS", path: "/v1/audio/speech", desc: "OpenAI / Edge / ElevenLabs" },
+            { label: "STT", path: "/v1/audio/transcriptions", desc: "Whisper / Groq / Gemini" },
+            { label: "Web Search", path: "/v1/search", desc: "Tavily / Exa / Brave" },
+          ].map((ep) => (
+            <div key={ep.path} className="flex flex-col gap-0.5 p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)]">
+              <span className="font-medium text-[var(--color-text)]">{ep.label}</span>
+              <code className="text-xs text-[var(--color-primary)] font-mono break-all">{currentEndpoint.replace(/\/v1$/, "")}{ep.path}</code>
+              <span className="text-xs text-[var(--color-text-muted)]">{ep.desc}</span>
+            </div>
+          ))}
+        </div>
+      </Card>
+
       {/* API Keys */}
       <Card id="require-api-key">
         <div className="flex items-center justify-between mb-4">
@@ -1145,7 +1173,7 @@ export default function APIPageClient({ machineId }) {
                   Cloudflare Tunnel
                 </p>
                 <p className="text-sm text-text-muted">
-                  Expose your local 9Router to the internet. No port forwarding, no static IP needed. Share endpoint URL with your team or use it in Cursor, Cline, and other AI tools from anywhere.
+                  Expose your local OninOneProxy to the internet. No port forwarding, no static IP needed. Share endpoint URL with your team or use it in Cursor, Cline, and other AI tools from anywhere.
                 </p>
               </div>
             </div>

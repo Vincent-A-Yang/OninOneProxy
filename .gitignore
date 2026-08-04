@@ -32,10 +32,16 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+*.log
 
 # env files (can opt-in for committing if needed)
 .env*
 !.env.example
+
+# local secrets / junk (must not ship)
+cookies.txt
+*.bak
+*.bak-*
 
 # vercel
 .vercel
@@ -51,6 +57,7 @@ source/*
 .cursor/*
 docs/*
 !docs/ARCHITECTURE.md
+!docs/fork-strategy.md
 test/*
 open-sse/test/*
 RM.vn.md
@@ -60,7 +67,6 @@ PUBLIC.md
 Thanks.md
 PUBLIC.en.md
 PR/*
-package-lock.json
 
 
 #Ignore vscode AI rules

@@ -1,7 +1,7 @@
-const path = require("path");
-const fs = require("fs");
-const forge = require("node-forge");
-const { MITM_DIR } = require("../paths");
+import path from "path";
+import fs from "fs";
+import forge from "node-forge";
+import { MITM_DIR } from "../paths.js";
 
 const ROOT_CA_KEY_PATH = path.join(MITM_DIR, "rootCA.key");
 const ROOT_CA_CERT_PATH = path.join(MITM_DIR, "rootCA.crt");
@@ -53,8 +53,8 @@ function generateRootCA() {
   cert.validity.notAfter.setFullYear(cert.validity.notBefore.getFullYear() + 10);
 
   const attrs = [
-    { name: "commonName", value: "9Router MITM Root CA" },
-    { name: "organizationName", value: "9Router" },
+    { name: "commonName", value: "OninOneProxy MITM Root CA" },
+    { name: "organizationName", value: "OninOneProxy" },
     { name: "countryName", value: "US" }
   ];
 
@@ -163,7 +163,7 @@ function generateLeafCert(domain, rootCA) {
   };
 }
 
-module.exports = {
+export {
   generateRootCA,
   loadRootCA,
   generateLeafCert,

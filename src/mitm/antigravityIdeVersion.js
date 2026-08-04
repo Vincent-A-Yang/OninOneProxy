@@ -43,7 +43,7 @@ function applyAntigravityIdeVersionOverride(bodyBuffer, headers) {
   }
 }
 
-module.exports = {
+export {
   ANTIGRAVITY_IDE_VERSION,
   applyAntigravityIdeVersionOverride,
   rewriteAntigravityUserAgent,

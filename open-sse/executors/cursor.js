@@ -15,6 +15,7 @@ import { SSE_DONE, SSE_HEADERS } from "../utils/sseConstants.js";
 import { chatChunkSse, sseChunk } from "../utils/sse.js";
 import { FORMATS } from "../translator/formats.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { resolveSpoofOverrides } from "../services/oauthAntiBan.js";
 import zlib from "zlib";
 import crypto from "crypto";
 
@@ -292,7 +293,33 @@ export class CursorExecutor extends BaseExecutor {
       throw new Error("Machine ID is required for Cursor API");
     }
 
-    return buildCursorHeaders(accessToken, machineId, ghostMode);
+    const headers = buildCursorHeaders(accessToken, machineId, ghostMode);
+
+    // Stage 5.4: apply operator-configured spoof overrides. Cursor's
+    // clientVersion rotates with each IDE release; rather than editing the
+    // registry on every bump, operators set:
+    //   settings.oauthSpoofOverrides.cursor = { clientVersion: "3.2.5" }
+    // and this layer maps the override to the x-cursor-client-version header
+    // (matching the existing registry.transport.clientVersion semantics).
+    // Fail-open: any error here is swallowed so the request still goes out.
+    try {
+      const overrides = resolveSpoofOverrides("cursor");
+      if (overrides && typeof overrides === "object") {
+        if (overrides.clientVersion) {
+          headers["x-cursor-client-version"] = String(overrides.clientVersion);
+        }
+        for (const [k, v] of Object.entries(overrides)) {
+          if (k === "clientVersion") continue;
+          if (typeof k === "string" && (typeof v === "string" || typeof v === "number")) {
+            headers[k] = String(v);
+          }
+        }
+      }
+    } catch {
+      /* fail-open */
+    }
+
+    return headers;
   }
 
   transformRequest(model, body, stream, credentials) {

@@ -1,16 +1,22 @@
 {
-  "name": "9router-app",
+  "name": "oninoneproxy",
   "version": "0.5.45",
-  "description": "9Router web dashboard",
-  "private": true,
+  "description": "Self-hosted AI gateway with zero-downtime failover across 40+ LLM providers. One OpenAI-compatible endpoint for Claude Code, Cursor, Codex, Cline. Multi-key rate stacking, MOA fusion, 20-40% token savings.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Vincent-A-Yang/OninOneProxy.git"
+  },
+  "author": "Vincent-A-Yang",
+  "license": "MIT",
+  "type": "module",
   "scripts": {
-    "dev": "next dev --port 20127",
-    "dev:webpack": "next dev --webpack --port 20127",
+    "dev": "next dev --webpack --port 20127",
     "build": "next build --webpack",
-    "start": "next start --port 20127",
+    "start": "next start",
     "dev:bun": "bun --bun next dev --webpack --port 20127",
     "build:bun": "bun --bun next build --webpack",
     "start:bun": "bun ./.next/standalone/server.js",
+    "test": "vitest run",
     "cli:pack": "npm --prefix cli run pack:cli",
     "cli:publish": "npm --prefix cli run publish:cli"
   },
@@ -25,12 +31,13 @@
     "bcryptjs": "^3.0.3",
     "confbox": "^0.2.4",
     "express": "^5.2.1",
+    "hnswlib-node": "^3.0.0",
     "http-proxy-middleware": "^3.0.5",
     "jose": "^6.1.3",
     "marked": "^18.0.1",
     "material-symbols": "^0.44.6",
     "monaco-editor": "^0.55.1",
-    "next": "^16.1.6",
+    "next": "^16.2.6",
     "node-forge": "^1.3.3",
     "node-machine-id": "^1.1.12",
     "open": "^11.0.0",
@@ -53,8 +60,48 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.18",
     "eslint": "^9",
-    "eslint-config-next": "16.1.6",
-    "postcss": "^8.5.6",
-    "tailwindcss": "^4"
+    "eslint-config-next": "16.2.6",
+    "postcss": "^8.5.10",
+    "tailwindcss": "^4",
+    "vitest": "^4.1.10"
+  },
+  "overrides": {
+    "dompurify": ">=3.4.11",
+    "postcss": "^8.5.10"
+  },
+  "keywords": [
+    "ai-gateway",
+    "llm-proxy",
+    "llm-router",
+    "llm-gateway",
+    "openai-compatible",
+    "openai-proxy",
+    "claude-proxy",
+    "gemini-proxy",
+    "claude-code",
+    "cursor",
+    "codex",
+    "cline",
+    "copilot",
+    "mixture-of-agents",
+    "model-fusion",
+    "multi-model",
+    "failover",
+    "load-balancing",
+    "rate-limiting",
+    "smart-routing",
+    "token-optimization",
+    "self-hosted",
+    "api-gateway",
+    "anthropic",
+    "deepseek",
+    "openrouter",
+    "ai-coding",
+    "developer-tools",
+    "docker"
+  ],
+  "homepage": "https://github.com/Vincent-A-Yang/OninOneProxy",
+  "bugs": {
+    "url": "https://github.com/Vincent-A-Yang/OninOneProxy/issues"
   }
 }

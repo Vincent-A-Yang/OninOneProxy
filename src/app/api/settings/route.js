@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getSettings, updateSettings } from "@/lib/localDb";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { resetComboRotation } from "open-sse/services/combo.js";
+import { runQuotaAutoPingTick } from "@/shared/services/quotaAutoPing";
+import { applyOAuthAntiBanSettings } from "@/shared/services/oauthAntiBanSettings";
 import bcrypt from "bcryptjs";
 
 export const dynamic = "force-dynamic";
@@ -106,6 +108,22 @@ export async function PATCH(request) {
           configureQuotaAutoPing(settings);
         })
         .catch((error) => console.warn("[AutoPing] settings update failed:", error.message));
+    }
+
+    // Stage 5.4: propagate OAuth anti-ban settings to runtime config so
+    // guards pick up changes without a container restart. Fail-open: any
+    // sync error is logged but does not block the settings update.
+    if (
+      Object.prototype.hasOwnProperty.call(body, "oauthAntiBanEnabled") ||
+      Object.prototype.hasOwnProperty.call(body, "oauthAntiBanMaxConcurrency") ||
+      Object.prototype.hasOwnProperty.call(body, "oauthAntiBanJitterEnabled") ||
+      Object.prototype.hasOwnProperty.call(body, "oauthSpoofOverrides")
+    ) {
+      try {
+        applyOAuthAntiBanSettings(settings);
+      } catch (e) {
+        console.warn("[OAuthAntiBan] settings sync failed:", e?.message || String(e));
+      }
     }
 
     const { password, oidcClientSecret, ...safeSettings } = settings;

@@ -159,6 +159,8 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
 }
 
 // Translate response chunk: target -> openai -> source
+// fail-open: any adapter exception is logged and the original chunk is passed
+// through unchanged so the SSE stream never breaks mid-flight.
 export function translateResponse(targetFormat, sourceFormat, chunk, state) {
   ensureInitialized();
   // If same format, return as-is
@@ -175,19 +177,31 @@ export function translateResponse(targetFormat, sourceFormat, chunk, state) {
   // OpenAI-shaped chunks, so this converts them straight to Claude SSE).
   const directFn = responseRegistry.get(`${targetFormat}:${sourceFormat}`);
   if (directFn) {
-    const converted = directFn(chunk, state);
-    return converted ? (Array.isArray(converted) ? converted : [converted]) : [];
+    try {
+      const converted = directFn(chunk, state);
+      return converted ? (Array.isArray(converted) ? converted : [converted]) : [];
+    } catch (err) {
+      console.warn(`[translator] direct ${targetFormat}→${sourceFormat} failed; passing chunk through.`, err?.message || err);
+      // flush (null chunk) → empty; otherwise passthrough original chunk
+      return chunk == null ? [] : [chunk];
+    }
   }
 
   // Step 1: target -> openai (if target is not openai)
   if (targetFormat !== FORMATS.OPENAI) {
     const toOpenAI = responseRegistry.get(`${targetFormat}:${FORMATS.OPENAI}`);
     if (toOpenAI) {
-      results = [];
-      const converted = toOpenAI(chunk, state);
-      if (converted) {
-        results = Array.isArray(converted) ? converted : [converted];
-        openaiResults = results; // Store OpenAI intermediate
+      try {
+        const converted = toOpenAI(chunk, state);
+        if (converted) {
+          results = Array.isArray(converted) ? converted : [converted];
+          openaiResults = results; // Store OpenAI intermediate
+        }
+      } catch (err) {
+        console.warn(`[translator] ${targetFormat}→openai failed; passing original chunk to source translator.`, err?.message || err);
+        // Keep results = [chunk] so step 2 still runs on the original chunk
+        // (source-side adapter will see provider-native shape; if it can't
+        // handle it, its own fail-open below will pass it through).
       }
     }
   }
@@ -198,9 +212,16 @@ export function translateResponse(targetFormat, sourceFormat, chunk, state) {
     if (fromOpenAI) {
       const finalResults = [];
       for (const r of results) {
-        const converted = fromOpenAI(r, state);
-        if (converted) {
-          finalResults.push(...(Array.isArray(converted) ? converted : [converted]));
+        try {
+          const converted = fromOpenAI(r, state);
+          if (converted) {
+            finalResults.push(...(Array.isArray(converted) ? converted : [converted]));
+          }
+        } catch (err) {
+          console.warn(`[translator] openai→${sourceFormat} failed; passing intermediate chunk through.`, err?.message || err);
+          // Pass through the intermediate (openai-shaped) chunk so the client
+          // still receives something rather than a broken stream.
+          finalResults.push(r);
         }
       }
       results = finalResults;
@@ -222,15 +243,32 @@ export function needsTranslation(sourceFormat, targetFormat) {
 
 // Initialize state for streaming response based on format
 export function initState(sourceFormat) {
-  // Base state for all formats
+  // Base state for all formats. Fields are pre-initialized so every adapter
+  // shares the same state contract — avoids lazy-init pitfalls when two
+  // adapters in the same translateResponse pipeline (target→openai→source)
+  // touch the same state object.
   const base = {
     messageId: null,
     model: null,
+    // Text / thinking block tracking (openai→claude, kiro→claude)
     textBlockStarted: false,
+    textBlockClosed: false,
+    textBlockIndex: null,
     thinkingBlockStarted: false,
+    thinkingBlockIndex: null,
     inThinkingBlock: false,
     currentBlockIndex: null,
+    messageStartSent: false,
+    nextBlockIndex: 0,
+    // Tool call accumulation (openai→claude, kiro→claude buffer args)
     toolCalls: new Map(),
+    toolArgBuffers: new Map(),
+    // Gemini/Antigravity/Kiro-family silent tool accumulation (plain object keyed by tc.index)
+    _toolCallAccum: {},
+    // Buffered OpenAI-shape usage (used by gemini/antigravity/kiro adapters)
+    _usage: null,
+    _responseId: null,
+    _modelVersion: null,
     finishReason: null,
     finishReasonSent: false,
     usage: null,
@@ -285,6 +323,12 @@ import "./request/openai-to-cursor.js";
 import "./request/openai-to-ollama.js";
 import "./request/openai-to-commandcode.js";
 import "./request/claude-to-kiro.js";
+// D2: Reverse-direction request adapters (source → openai pivot)
+import "./request/vertex-to-openai.js";
+import "./request/kiro-to-openai.js";
+// D2 P1: Alias adapters for CODEX / OPENAI_RESPONSE (reuse Responses API impl)
+import "./request/codex-to-openai.js";
+import "./request/openai-response-to-openai.js";
 import "./response/claude-to-openai.js";
 import "./response/openai-to-claude.js";
 import "./response/gemini-to-openai.js";
@@ -295,3 +339,9 @@ import "./response/cursor-to-openai.js";
 import "./response/ollama-to-openai.js";
 import "./response/commandcode-to-openai.js";
 import "./response/kiro-to-claude.js";
+// D2: Reverse-direction response adapters (openai pivot → source format)
+import "./response/openai-to-gemini.js";
+import "./response/openai-to-gemini-cli.js";
+import "./response/openai-to-vertex.js";
+import "./response/openai-to-kiro.js";
+import "./response/openai-to-cursor.js";
